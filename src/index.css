@@ -775,3 +775,90 @@ input:focus-visible,
   color: #111;
   outline: 2px solid var(--accent);
 }
+
+/* ---------- Vaults de IA: leitura do Markdown ---------- */
+.vault-md {
+  line-height: 1.65;
+  font-size: 14.5px;
+}
+.vault-md > * + * {
+  margin-top: 0.7em;
+}
+.vault-md h1 {
+  font-size: 1.7em;
+  font-weight: 700;
+}
+.vault-md h2 {
+  font-size: 1.3em;
+  font-weight: 650;
+  margin-top: 1.2em;
+}
+.vault-md h3 {
+  font-size: 1.1em;
+  font-weight: 650;
+}
+.vault-md ul {
+  list-style: disc;
+  padding-left: 1.4em;
+}
+.vault-md ol {
+  list-style: decimal;
+  padding-left: 1.4em;
+}
+.vault-md blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 2px 12px;
+  background: var(--panel2);
+}
+.vault-md code {
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 4px;
+  font-size: 0.9em;
+}
+.vault-md pre {
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  overflow: auto;
+}
+.vault-md pre code {
+  border: 0;
+  padding: 0;
+}
+.vault-md table {
+  border-collapse: collapse;
+}
+.vault-md th,
+.vault-md td {
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+}
+.vault-md a[href] {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.vault-md a.wl {
+  color: var(--gloss);
+  cursor: pointer;
+  border-bottom: 1px dashed currentColor;
+}
+.vault-md a.wl-broken {
+  color: #ef4444;
+}
+.vault-md blockquote.callout-ia {
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: 6px;
+  padding: 0.5em 0.8em;
+  color: inherit;
+}
+.vault-md .callout-ia-title {
+  display: block;
+  font-weight: 600;
+  font-size: 0.85em;
+  color: var(--accent);
+  margin-bottom: 0.2em;
+}

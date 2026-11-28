@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { BookOpen, ChevronDown, ChevronRight, Command, FileAudio, FileImage, FileText, FileVideo, MoreHorizontal, Network, Paperclip, Plus, Search, Trash2, X, FolderPlus, ArrowUp, ArrowDown, IndentIncrease, IndentDecrease } from 'lucide-react'
+import { BookOpen, ChevronDown, ChevronRight, Command, FileAudio, FileImage, FileText, FileVideo, MoreHorizontal, Network, Paperclip, Plus, Search, Trash2, X, FolderPlus, ArrowUp, ArrowDown, IndentIncrease, IndentDecrease, Bot } from 'lucide-react'
 import { actions, childrenOf, pageMastery, pathOf, useStore } from '../store'
 import type { Mastery, MediaKind, TreeNode } from '../db'
 import { MASTERY_COLOR, MASTERY_LABEL } from '../lib/srs'
@@ -309,6 +309,9 @@ export function Sidebar() {
       <div className="flex items-center gap-1.5 px-3 h-11 border-b border-line shrink-0">
         <img src="./icon.png" alt="" className="w-6 h-6 shrink-0" draggable={false} />
         <span className="font-semibold tracking-tight flex-1 truncate">Notepad Everywhere</span>
+        <button className="icon-btn" title="Vaults de IA (notas em Markdown para IAs e Obsidian)" onClick={() => useStore.setState({ view: 'vaults' })}>
+          <Bot size={16} />
+        </button>
         <button className={'icon-btn ' + (view === 'graph' ? 'on' : '')} title="Grafo de conhecimento" onClick={() => useStore.setState({ view: view === 'graph' ? 'page' : 'graph' })}>
           <Network size={16} />
         </button>

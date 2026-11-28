@@ -4,6 +4,18 @@ const path = require('node:path')
 const fs = require('node:fs')
 const { pathToFileURL } = require('node:url')
 const backup = require('./backup.cjs')
+const vaultIpc = require('./vault/ipc.cjs')
+
+// Gatilho do Claude Code (fim de sessão): só importa as sessões novas para o vault e sai, sem abrir janela.
+if (process.argv.includes('--sync-claude-code')) {
+  try {
+    process.stdout.write(JSON.stringify(vaultIpc.runClaudeCodeSync()) + '\n')
+  } catch (e) {
+    process.stderr.write(String((e && e.message) || e) + '\n')
+  }
+  app.exit(0)
+  return
+}
 
 const DIST = path.join(__dirname, '..', 'dist')
 const ICON = path.join(__dirname, 'icon.png')
@@ -157,7 +169,8 @@ app.whenReady().then(() => {
     if (!file.startsWith(DIST)) return new Response('forbidden', { status: 403 })
     return net.fetch(pathToFileURL(file).toString())
   })
-  backup.setup(() => win)
+  backup.setup(() => win, { afterWrite: () => vaultIpc.afterAppBackup() })
+  vaultIpc.setup(() => win, { backupFolder: backup.folder })
 
   // "Salvar como PDF": usa o layout de impressão da página (CSS @media print)
   ipcMain.handle('app:save-pdf', async (e, name) => {

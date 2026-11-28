@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
-import { BookOpen, ChevronRight, Command, Download, EyeOff, FileText, Focus, Link2, Maximize2, Minimize2, Moon, PanelLeft, PanelRight, Pause, Play, Ruler, Shapes, Sun, Coffee, X, MoreVertical, FilePlus2, BookPlus, GraduationCap, Volume2, Network, Sparkles, Trash2, Printer, Keyboard, Expand, Palette, Bell, History, HelpCircle, RefreshCw } from 'lucide-react'
+import { BookOpen, ChevronRight, Command, Download, EyeOff, FileText, Focus, Link2, Maximize2, Minimize2, Moon, PanelLeft, PanelRight, Pause, Play, Ruler, Shapes, Sun, Coffee, X, MoreVertical, FilePlus2, BookPlus, GraduationCap, Volume2, Network, Sparkles, Trash2, Printer, Keyboard, Expand, Palette, Bell, History, HelpCircle, RefreshCw, Bot } from 'lucide-react'
 import { nativeApp, type UpdateState } from './lib/print'
 import { actions, loadDemoNotebook, pathOf, pomoRemaining, useStore, PHASE_LABEL, THEMES, type Theme } from './store'
 import { HistoryDialog, TrashDialog, WelcomeDialog } from './components/Dialogs'
@@ -26,6 +26,7 @@ const BackupDialog = lazyNamed(() => import('./components/BackupDialog'), 'Backu
 const ShortcutsDialog = lazyNamed(() => import('./components/ShortcutsDialog'), 'ShortcutsDialog')
 const NotifyDialog = lazyNamed(() => import('./components/NotifyDialog'), 'NotifyDialog')
 const PrintDialog = lazyNamed(() => import('./components/PrintDialog'), 'PrintDialog')
+const VaultsView = lazyNamed(() => import('./vaults/VaultsView'), 'VaultsView')
 
 /* ---------- Ações acionáveis por atalho (todas também têm botão) ---------- */
 const editorCmd = (name: string) => window.dispatchEvent(new CustomEvent('ne:cmd', { detail: name }))
@@ -229,6 +230,7 @@ function MoreMenu() {
             <Item icon={<Ruler size={14} />} label={st.ruler ? 'Desligar régua de leitura' : 'Régua de leitura'} onClick={() => set({ ruler: !st.ruler })} />
             <Item icon={<Maximize2 size={14} />} label={st.zen ? 'Sair do Modo Zen' : 'Modo Zen / Foco Total'} onClick={() => set({ zen: !st.zen })} />
             <Item icon={<Network size={14} />} label={st.view === 'graph' ? 'Voltar para a página' : 'Grafo de Conhecimento'} onClick={() => set({ view: st.view === 'graph' ? 'page' : 'graph', zen: false })} />
+            <Item icon={<Bot size={14} />} label="Vaults de IA (Markdown / Obsidian)" onClick={() => set({ view: 'vaults', zen: false })} />
             <Head>Tema</Head>
             <div className="grid grid-cols-2 gap-1 px-2 pb-1">
               {THEMES.map((t) => (
@@ -453,6 +455,12 @@ export function App() {
 
   return (
     <div className={'h-full flex ' + (study ? 'study ' : '') + (spotlight ? 'spotlight' : '')}>
+      {view === 'vaults' ? (
+        <Suspense fallback={<div className="flex-1" />}>
+          <VaultsView />
+        </Suspense>
+      ) : (
+        <>
       {!zen && leftOpen && <Sidebar />}
       <main className="flex-1 min-w-0 flex flex-col">
         {view === 'graph' && !zen ? (
@@ -475,6 +483,8 @@ export function App() {
         )}
       </main>
       {!zen && rightOpen && <Inspector />}
+        </>
+      )}
       {zen && <MiniPomodoro />}
       {ruler && <ReadingRuler />}
       <MediaModal />

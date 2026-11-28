@@ -12,6 +12,20 @@ contextBridge.exposeInMainWorld('nativeApp', {
   onUpdateState: (cb) => ipcRenderer.on('app:update-state', (_e, s) => cb(s)),
 })
 
+contextBridge.exposeInMainWorld('nativeVault', {
+  call: (method, ...args) => ipcRenderer.invoke('vault:call', method, args),
+  onChanged: (cb) => {
+    const h = (_e, d) => cb(d)
+    ipcRenderer.on('vault:changed', h)
+    return () => ipcRenderer.removeListener('vault:changed', h)
+  },
+  onProgress: (cb) => {
+    const h = (_e, d) => cb(d)
+    ipcRenderer.on('vault:progress', h)
+    return () => ipcRenderer.removeListener('vault:progress', h)
+  },
+})
+
 contextBridge.exposeInMainWorld('nativeBackup', {
   info: () => ipcRenderer.invoke('backup:info'),
   set: (patch) => ipcRenderer.invoke('backup:set', patch),

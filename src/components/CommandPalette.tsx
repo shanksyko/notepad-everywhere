@@ -62,6 +62,7 @@ export function CommandPalette() {
       cmd('ruler', st.ruler ? 'Desligar régua de leitura' : 'Ligar régua de leitura', () => set({ ruler: !st.ruler })),
       cmd('study', st.study ? 'Desligar Modo Estudo (mostrar lacunas)' : 'Ligar Modo Estudo (ocultar lacunas)', () => set({ study: !st.study })),
       cmd('graph', 'Alternar Grafo de Conhecimento', () => set({ view: st.view === 'graph' ? 'page' : 'graph', zen: false })),
+      cmd('vaults', 'Vaults de IA (notas em Markdown para IAs e Obsidian)', () => set({ view: 'vaults', zen: false })),
       ...THEMES.map((t) => cmd('t-' + t.id, 'Tema: ' + t.label, () => actions.setTheme(t.id))),
       cmd('notify', 'Notificações na área de trabalho', () => set({ notifyOpen: true })),
       cmd('s-brown', st.sound.brown > 0 ? 'Som: desligar ruído marrom' : 'Som: ruído marrom', () => actions.setSound('brown', st.sound.brown > 0 ? 0 : 0.35)),

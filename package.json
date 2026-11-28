@@ -1,7 +1,7 @@
 {
   "name": "notepad-everywhere",
   "private": true,
-  "version": "0.2.0",
+  "version": "1.2.0",
   "description": "Anotações hierárquicas, glossário vivo e repetição espaçada",
   "author": "Notepad Everywhere",
   "license": "MIT",
@@ -25,7 +25,14 @@
     "productName": "Notepad Everywhere",
     "files": [
       "dist/**",
-      "electron/**"
+      "electron/**",
+      "!node_modules/onnxruntime-web/**",
+      "!node_modules/onnxruntime-node/bin/napi-v*/linux/**",
+      "!node_modules/onnxruntime-node/bin/napi-v*/darwin/**",
+      "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**",
+      "!node_modules/@huggingface/transformers/dist/*.web*",
+      "!node_modules/@huggingface/transformers/dist/*.min.*",
+      "!node_modules/@huggingface/transformers/dist/ort-*"
     ],
     "publish": {
       "provider": "github",
@@ -46,7 +53,12 @@
       "perMachine": false,
       "createDesktopShortcut": true,
       "shortcutName": "Notepad Everywhere"
-    }
+    },
+    "asarUnpack": [
+      "node_modules/onnxruntime-node/**",
+      "node_modules/sharp/**",
+      "node_modules/@img/**"
+    ]
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
@@ -65,10 +77,10 @@
     "dexie": "^4.4.7",
     "electron": "^45.3.2",
     "electron-builder": "^26.18.0",
-    "jszip": "^3.10.2",
     "katex": "^0.19.1",
     "lowlight": "^3.3.0",
     "lucide-react": "^1.72.0",
+    "marked": "^18.3.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -78,6 +90,11 @@
     "zustand": "^5.1.0"
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "@huggingface/transformers": "^4.3.2",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "electron-updater": "^6.8.11",
+    "jszip": "^3.10.2",
+    "yaml": "^2.9.1",
+    "zod": "^4.3.6"
   }
 }

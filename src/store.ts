@@ -93,7 +93,7 @@ export interface State {
   files: Record<string, FileMeta>
   sessions: Session[]
   currentId: string | null
-  view: 'page' | 'graph'
+  view: 'page' | 'graph' | 'vaults'
   theme: Theme
   zen: boolean
   spotlight: boolean

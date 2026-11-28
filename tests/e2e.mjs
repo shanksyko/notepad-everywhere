@@ -2,8 +2,8 @@
 // pelo protocolo de depuração do Chromium, com mouse e teclado de verdade.
 //   npm run dist && npm test
 //   node tests/e2e.mjs [filtro]     → roda só os testes cujo nome contém o filtro
-import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,8 +21,15 @@ if (!existsSync(EXE)) {
 
 const profile = mkdtempSync(path.join(tmpdir(), 'ne-test-profile-'))
 const cloud = mkdtempSync(path.join(tmpdir(), 'ne-test-onedrive-'))
+// vaults de IA vão para uma pasta temporária; o modelo de embeddings (~130 MB) fica num cache que sobrevive entre execuções
+const vaultsRoot = mkdtempSync(path.join(tmpdir(), 'ne-test-vaults-'))
+const modelCache = path.join(tmpdir(), 'ne-test-models')
 // OneDrive falso: o botão "Conectar OneDrive" grava aqui, nunca na nuvem de quem roda os testes
-const child = spawn(EXE, [`--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`], { env: { ...process.env, OneDrive: cloud, OneDriveConsumer: '', OneDriveCommercial: '' }, stdio: 'ignore' })
+// Claude Code, Gemini CLI e Codex "falsos": os botões de conectar gravam aqui, nunca na configuração de quem roda os testes
+const fakeRoot = mkdtempSync(path.join(tmpdir(), 'ne-test-agents-'))
+const fakeHome = { claude: path.join(fakeRoot, 'claude'), gemini: path.join(fakeRoot, 'gemini'), codex: path.join(fakeRoot, 'codex') }
+const fakeEnv = { CLAUDE_CONFIG_DIR: fakeHome.claude, NE_CLAUDE_CODE_DIR: path.join(fakeHome.claude, 'projects'), NE_GEMINI_DIR: fakeHome.gemini, CODEX_HOME: fakeHome.codex, NE_VAULTS_ROOT: vaultsRoot, NE_MODEL_CACHE: modelCache }
+const child = spawn(EXE, [`--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`], { env: { ...process.env, OneDrive: cloud, OneDriveConsumer: '', OneDriveCommercial: '', ...fakeEnv }, stdio: 'ignore' })
 
 /* ---------- conexão CDP ---------- */
 let ws, seq = 0
@@ -1036,6 +1043,306 @@ test('notificações: lembrete próprio e pergunta de revisão', async () => {
   await waitFor(`window.__N.some(n => n.title === 'Lembrete' && n.body.includes('Revisar anatomia'))`, 26000, 'lembrete disparar')
 })
 
+/* ---------- Vaults de IA (Markdown no disco) ---------- */
+test('vaults de IA: criar vault, nota com frontmatter, [[autocomplete]], leitura e backlinks', async () => {
+  await clickTitle('Vaults de IA')
+  await waitFor(`document.body.innerText.includes('Nenhum vault ainda')`, 5000, 'tela de vaults vazia')
+  await clickBtn('Criar vault')
+  await waitFor(`!!document.querySelector('[role=dialog] input')`, 3000, 'diálogo de novo vault')
+  await clickBtn('Estudos', `document.querySelector('[role=dialog]')`)
+  await clickBtn('Criar', `document.querySelector('[role=dialog]')`)
+  await waitFor(`[...document.querySelectorAll('[data-vault-file]')].some(b => b.innerText.includes('Início — Estudos'))`, 8000, 'vault criado com o MOC inicial')
+  for (const f of ['00-Inbox', '01-MOCs', '02-Notas', '03-Projetos', '04-Referencias', '99-Templates', '.ai']) assert(existsSync(path.join(vaultsRoot, 'Estudos', f)), 'pasta faltando: ' + f)
+  await waitFor(`document.querySelector('.vault-md')?.innerText.includes('Início — Estudos')`, 4000, 'MOC inicial aberto na leitura')
+  // nova nota pelo diálogo
+  await clickBtn('Nova nota')
+  await waitFor(`!!document.querySelector('[role=dialog] input[placeholder^="Título"]')`, 3000, 'diálogo de nova nota')
+  await ev(`(() => { const set = (el, v) => { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })) }; const d = document.querySelector('[role=dialog]'); set(d.querySelector('input[placeholder^="Título"]'), 'Mitocôndria'); set(d.querySelector('textarea'), 'Organela que produz ATP pela respiração celular.'); set(d.querySelector('input[placeholder^="Tags"]'), 'biologia, celula'); return true })()`)
+  await clickBtn('Criar nota')
+  await waitFor(`document.querySelector('[data-vault-editor]')?.value.includes('title: Mitocôndria')`, 5000, 'nota criada e aberta no editor')
+  const disk = readFileSync(path.join(vaultsRoot, 'Estudos', '02-Notas', 'mitocondria.md'), 'utf8')
+  for (const k of ['id:', 'type: atomic', 'status: draft', 'summary: Organela', 'created:', 'updated:', '- biologia']) assert(disk.includes(k), 'frontmatter sem ' + k)
+  // [[ abre o autocomplete; Enter insere o link
+  await ev(`(() => { const t = document.querySelector('[data-vault-editor]'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); return true })()`)
+  await type('\nVeja [[ini')
+  await waitFor(`[...document.querySelectorAll('[role=listbox] [role=option]')].some(o => o.innerText.includes('Início'))`, 3000, 'autocomplete de [[links]]')
+  await key('Enter', 'Enter', 13)
+  await waitFor(`document.querySelector('[data-vault-editor]').value.includes('Veja [[home]]')`, 3000, 'link inserido pelo autocomplete')
+  await waitFor(`document.querySelector('[data-save-state]')?.dataset.saveState === 'ok'`, 5000, 'salvamento automático')
+  assert(readFileSync(path.join(vaultsRoot, 'Estudos', '02-Notas', 'mitocondria.md'), 'utf8').includes('[[home]]'), 'o link não foi gravado no arquivo')
+  // leitura: o [[link]] é clicável e leva ao MOC; o MOC mostra o backlink com o trecho
+  await waitFor(`!!document.querySelector('.vault-md a.wl:not(.wl-broken)[data-wl="home"]')`, 3000, 'wikilink na leitura')
+  // clique real do mouse (um teste anterior substitui HTMLAnchorElement.prototype.click para capturar downloads)
+  await clickOn(`document.querySelector('.vault-md a.wl[data-wl="home"]')`)
+  await waitFor(`document.querySelector('.vault-md')?.innerText.includes('Início — Estudos') && [...document.querySelectorAll('[data-backlinks-in] button')].some(b => b.innerText.includes('Mitocôndria') && b.innerText.includes('Veja'))`, 5000, 'backlink com o trecho em volta do link').catch(async (e) => { throw new Error(e.message + ' | leitura: ' + (await ev(`(document.querySelector('.vault-md')?.innerText || '').slice(0, 80)`)) + ' | backlinks: ' + (await ev(`(document.querySelector('[data-backlinks-in]')?.innerText || 'nenhum painel').slice(0, 200)`)).replace(/s+/g, ' ') + ' | arquivo aberto: ' + (await ev(`document.querySelector('[data-save-state]')?.parentElement?.innerText.slice(0, 80)`))) })
+  // o MOC inicial lista a nota nova na seção automática
+  await waitFor(`document.querySelector('.vault-md')?.innerText.includes('Organela que produz ATP')`, 4000, 'MOC atualizado sozinho com o resumo da nota').catch(async (e) => { throw new Error(e.message + ' | tela: ' + (await ev(`(document.querySelector('.vault-md')?.innerText || '').slice(0, 400)`)).replace(/s+/g, ' ') + ' | disco: ' + readFileSync(path.join(vaultsRoot, 'Estudos', '01-MOCs', 'home.md'), 'utf8').replace(/s+/g, ' ').slice(-400)) })
+})
+
+test('vaults de IA: busca por significado, inbox, saúde, histórico, grafo e mudança feita fora do app', async () => {
+  // busca semântica: nenhuma palavra em comum com a nota além de "célula"
+  await ev(`(() => { const i = document.querySelector('input[aria-label="Buscar no vault"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'de onde vem a energia da célula?'); i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true })()`)
+  const first = await waitFor(`(() => { const r = document.querySelector('[data-vault-results]'); return r && r.querySelectorAll('button').length > 1 ? r.innerText : '' })()`, 240000, 'resultados da busca (1ª vez baixa o modelo de embeddings)')
+  assert(/Mitocôndria/.test(first) && /significado/.test(first), 'a busca não achou a nota pelo significado: ' + first.slice(0, 200))
+  await clickBtn('fechar', `document.querySelector('[data-vault-results]')`)
+  // captura na inbox
+  await clickBtn('Capturar')
+  await waitFor(`!!document.querySelector('[role=dialog] textarea')`, 3000, 'diálogo de captura')
+  await ev(`(() => { const t = document.querySelector('[role=dialog] textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, 'ideia solta: estudar cloroplastos'); t.dispatchEvent(new Event('input', { bubbles: true })); return true })()`)
+  await clickBtn('Guardar na Inbox')
+  await waitFor(`[...document.querySelectorAll('[data-vault-file]')].some(b => b.dataset.vaultFile.startsWith('00-Inbox/'))`, 4000, 'item na inbox')
+  // saúde: a nota de inbox não tem problema; a Mitocôndria não está em nenhum MOC temático
+  await clickTitle('Saúde do vault')
+  await waitFor(`document.querySelector('[role=dialog]')?.innerText.includes('notas ·')`, 60000, 'diagnóstico do vault')
+  await closeDialogs()
+  await clickTitle('Histórico de alterações')
+  await waitFor(`/criou \\(atomic\\) \\[\\[mitocondria\\]\\]/.test(document.querySelector('[role=dialog]')?.innerText || '')`, 3000, 'histórico com a criação da nota')
+  await closeDialogs()
+  await clickTitle('Conectar um agente')
+  await clickBtn('Outro (MCP)')
+  await waitFor(`(document.querySelector('[role=dialog]')?.innerText || '').includes('ELECTRON_RUN_AS_NODE')`, 3000, 'instruções de conexão MCP')
+  await closeDialogs()
+  await clickTitle('Grafo do vault')
+  await waitFor(`document.querySelectorAll('[data-graph-node]').length >= 3`, 4000, 'grafo do vault')
+  await clickTitle('Grafo do vault')
+  // um arquivo criado fora do app (por um agente, pelo Obsidian, pelo Git) aparece sozinho
+  writeFileSync(path.join(vaultsRoot, 'Estudos', '02-Notas', 'nota-externa.md'), '---\ntitle: Nota externa\ntype: atomic\nstatus: draft\nsummary: Criada fora do app.\n---\n\nLiga em [[mitocondria]].\n')
+  await waitFor(`[...document.querySelectorAll('[data-vault-file]')].some(b => b.innerText.includes('Nota externa'))`, 5000, 'arquivo externo aparecer na árvore')
+  await clickTitle('Voltar às anotações')
+  await waitFor(`!!document.querySelector('.tree-row')`, 3000, 'voltar às anotações')
+})
+
+test('vaults de IA: agente (MCP) escrevendo com o app aberto, conflito de edição e troca rápida de nota', async () => {
+  const { createRequire } = await import('node:module')
+  const req = createRequire(import.meta.url)
+  const { Client } = req(path.join(ROOT, 'node_modules/@modelcontextprotocol/sdk/dist/cjs/client/index.js'))
+  const { StdioClientTransport } = req(path.join(ROOT, 'node_modules/@modelcontextprotocol/sdk/dist/cjs/client/stdio.js'))
+  // o mesmo servidor e a mesma lista de vaults que o app usa (a configuração da tela "Conectar IA")
+  const cfg = await ev(`window.nativeVault.call('mcpConfig')`)
+  assert(existsSync(cfg.server.command) && cfg.server.env.ELECTRON_RUN_AS_NODE === '1', 'configuração MCP gerada pelo app inválida: ' + JSON.stringify(cfg.server))
+  const t = new StdioClientTransport({ command: cfg.server.command, args: cfg.server.args, env: { ...process.env, ...cfg.server.env, NE_VAULTS_ROOT: vaultsRoot, NE_MODEL_CACHE: modelCache } })
+  const c = new Client({ name: 'openbot-teste', version: '1' })
+  await c.connect(t)
+  const call = async (name, args) => {
+    const r = await c.callTool({ name, arguments: args })
+    if (r.isError) throw new Error(r.content[0].text)
+    return JSON.parse(r.content[0].text)
+  }
+  await clickTitle('Vaults de IA')
+  await waitFor(`[...document.querySelectorAll('[data-vault-file]')].length > 3`, 5000, 'tela de vaults')
+  // 1) o agente cria uma nota: ela aparece sozinha na árvore do app
+  await call('note_write', { title: 'Escrita pelo agente', summary: 'Nota criada por um agente via MCP com o app aberto.', tags: ['biologia'], body: 'Cita [[mitocondria]].', reason: 'teste e2e' })
+  await waitFor(`[...document.querySelectorAll('[data-vault-file]')].some(b => b.innerText.includes('Escrita pelo agente'))`, 5000, 'nota do agente aparecer na árvore')
+  // 2) nota aberta e sem edição: a mudança do agente aparece no editor
+  await ev(`[...document.querySelectorAll('[data-vault-file]')].find(b => b.innerText.includes('Escrita pelo agente')).click(); true`)
+  await waitFor(`document.querySelector('[data-vault-editor]')?.value.includes('Cita [[mitocondria]]')`, 4000, 'abrir a nota do agente')
+  await call('note_write', { note: 'escrita-pelo-agente', mode: 'append', body: 'Parágrafo acrescentado pelo agente.', reason: 'teste e2e' })
+  await waitFor(`document.querySelector('[data-vault-editor]').value.includes('Parágrafo acrescentado pelo agente.')`, 5000, 'editor recarregar a mudança do agente')
+  // 3) você está editando e o agente muda a mesma nota antes do salvamento: nada é sobrescrito, o app pergunta
+  const file = path.join(vaultsRoot, 'Estudos', '02-Notas', 'escrita-pelo-agente.md')
+  await ev(`(() => { const t = document.querySelector('[data-vault-editor]'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); return true })()`)
+  await type('\nMinha edição no app.')
+  await call('note_write', { note: 'escrita-pelo-agente', mode: 'append', body: 'Segunda mudança do agente.', reason: 'teste e2e' })
+  await waitFor(`!!document.querySelector('[data-conflict]')`, 5000, 'aviso de conflito')
+  let disk = readFileSync(file, 'utf8')
+  assert(disk.includes('Segunda mudança do agente.') && !disk.includes('Minha edição no app.'), 'o conflito sobrescreveu a mudança do agente')
+  await clickBtn('Manter a minha')
+  await waitFor(`!document.querySelector('[data-conflict]') && document.querySelector('[data-save-state]')?.dataset.saveState === 'ok'`, 5000, 'manter a minha versão')
+  disk = readFileSync(file, 'utf8')
+  assert(disk.includes('Minha edição no app.'), '"Manter a minha" não gravou a sua versão')
+  // de novo, agora escolhendo a versão do disco
+  await ev(`(() => { const t = document.querySelector('[data-vault-editor]'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); return true })()`)
+  await type('\nEdição que vou descartar.')
+  await call('note_write', { note: 'escrita-pelo-agente', mode: 'append', body: 'Terceira mudança do agente.', reason: 'teste e2e' })
+  await waitFor(`!!document.querySelector('[data-conflict]')`, 5000, 'segundo aviso de conflito')
+  await clickBtn('Usar a versão do disco')
+  await waitFor(`(() => { const v = document.querySelector('[data-vault-editor]').value; return v.includes('Terceira mudança do agente.') && !v.includes('Edição que vou descartar.') && !document.querySelector('[data-conflict]') })()`, 4000, 'usar a versão do disco')
+  assert(!readFileSync(file, 'utf8').includes('Edição que vou descartar.'), 'a edição descartada foi gravada')
+  // 4) digitar e trocar de nota na hora (antes do salvamento automático): a edição não se perde
+  await ev(`(() => { const t = document.querySelector('[data-vault-editor]'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); return true })()`)
+  await type('\nDigitei e troquei de nota rápido.')
+  await ev(`[...document.querySelectorAll('[data-vault-file]')].find(b => b.innerText.includes('Mitocôndria')).click(); true`)
+  await new Promise((r) => setTimeout(r, 1500))
+  assert(readFileSync(file, 'utf8').includes('Digitei e troquei de nota rápido.'), 'a edição se perdeu ao trocar de nota rápido')
+  // 5) o histórico mostra quem fez o quê
+  const log = readFileSync(path.join(vaultsRoot, 'Estudos', '.ai', 'changelog.md'), 'utf8')
+  assert(/agente:openbot-teste · criou \(atomic\) \[\[escrita-pelo-agente\]\] — teste e2e/.test(log), 'histórico sem o nome do agente')
+  await c.close()
+  await clickTitle('Voltar às anotações')
+})
+
+test('vaults de IA: importar conversas exportadas do Claude (.zip)', async () => {
+  const { createRequire } = await import('node:module')
+  const JSZip = createRequire(import.meta.url)(path.join(ROOT, 'node_modules/jszip'))
+  const z = new JSZip()
+  const at = '2026-06-15T12:00:00Z'
+  z.file('data-x/conversations.json', JSON.stringify([
+    { uuid: 'e2e-1', name: 'Plano de estudos de biologia', created_at: at, updated_at: at, chat_messages: [{ sender: 'human', created_at: at, text: 'Monte um plano para estudar [[mitocondria]].', content: [{ type: 'text', text: 'Monte um plano para estudar [[mitocondria]].' }] }, { sender: 'assistant', created_at: at, text: 'Semana 1: organelas.', content: [{ type: 'text', text: 'Semana 1: organelas.' }] }] },
+    { uuid: 'e2e-2', name: '', created_at: at, updated_at: at, chat_messages: [] },
+  ]))
+  const zip = path.join(vaultsRoot, '..', 'export-claude.zip')
+  writeFileSync(zip, await z.generateAsync({ type: 'nodebuffer' }))
+  await clickTitle('Vaults de IA')
+  await waitFor(`[...document.querySelectorAll('[data-vault-file]')].length > 3`, 5000, 'tela de vaults')
+  // o botão existe e explica o passo a passo
+  await clickBtn('Importar conversas')
+  await waitFor(`(document.querySelector('[role=dialog]')?.innerText || '').includes('Exportar dados') && !!document.querySelector('[data-import-warning]')`, 3000, 'diálogo de importação')
+  await closeDialogs()
+  // a janela de escolher arquivo é do Windows: o teste passa o caminho direto para a mesma função do botão
+  const r = await ev(`window.nativeVault.call('importClaude', document.querySelector('select[title="Vault aberto"]').value, ${JSON.stringify(zip)})`)
+  assert(r && r.created === 1 && r.empty === 1, 'importação: ' + JSON.stringify(r))
+  await waitFor(`[...document.querySelectorAll('[data-vault-file]')].some(b => b.dataset.vaultFile.startsWith('00-Inbox/claude/') && b.innerText.includes('Plano de estudos'))`, 5000, 'conversa importada aparecer na árvore')
+  const again = await ev(`window.nativeVault.call('importClaude', document.querySelector('select[title="Vault aberto"]').value, ${JSON.stringify(zip)})`)
+  assert(again.created === 0 && again.unchanged === 1, 'reimportar duplicou: ' + JSON.stringify(again))
+  await ev(`[...document.querySelectorAll('[data-vault-file]')].find(b => b.innerText.includes('Plano de estudos')).click(); true`)
+  await waitFor(`(document.querySelector('[data-vault-editor]')?.value || '').includes('Semana 1: organelas.')`, 4000, 'abrir a conversa importada')
+  const v = await ev(`document.querySelector('[data-vault-editor]').value`)
+  assert(v.includes('[\\[mitocondria]]') && v.includes('source: claude.ai'), 'conteúdo importado inesperado: ' + v.slice(0, 400))
+  await clickTitle('Voltar às anotações')
+})
+
+const setVal = (sel, text) => ev(`(() => { const t = document.querySelector(${js(sel)}); const proto = t.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(t, ${js(text)}); t.dispatchEvent(new Event('input', { bubbles: true })); return true })()`)
+const vaultName = () => ev(`document.querySelector('select[title="Vault aberto"]').value`)
+const openVaultFile = async (text) => {
+  await ev(`[...document.querySelectorAll('[data-vault-file]')].find(b => b.innerText.includes(${js(text)})).click(); true`)
+  await waitFor(`!!document.querySelector('[data-vault-editor]') && document.querySelector('[data-save-state]')?.dataset.saveState === 'ok'`, 4000, 'abrir ' + text)
+}
+
+test('vaults de IA: notas para a IA, instruções do vault (AGENTS.md) e versões com restaurar', async () => {
+  await clickTitle('Vaults de IA')
+  await waitFor(`[...document.querySelectorAll('[data-vault-file]')].length > 3`, 5000, 'tela de vaults')
+  await prep()
+  const name = await vaultName()
+  await openVaultFile('Mitocôndria')
+  const file = path.join(vaultsRoot, name, '02-Notas', 'mitocondria.md')
+  // nota para a IA pela aba "Para a IA"
+  await clickBtn('Para a IA')
+  await waitFor(`!!document.querySelector('[data-ai-notes] textarea')`, 3000, 'aba Para a IA')
+  await setVal('[data-ai-notes] textarea', 'Esta é a nota oficial sobre organelas; não mude o título.')
+  await clickBtn('Adicionar nota para a IA')
+  await waitFor(`document.querySelectorAll('[data-ai-note]').length === 1 && document.querySelector('[data-save-state]')?.dataset.saveState === 'ok'`, 5000, 'nota para a IA salva')
+  const disk = readFileSync(file, 'utf8')
+  assert(/^> \[!nota-para-ia\] \d{4}-\d{2}-\d{2}\n> Esta é a nota oficial/m.test(disk), 'bloco não gravado no .md: ' + disk.slice(-200))
+  // a IA recebe a nota (mesmo servidor que os agentes usam)
+  const read = await ev(`window.nativeVault.call('readRaw', ${js(name)}, '02-Notas/mitocondria.md')`)
+  assert(read.note.notesForAI?.[0]?.includes('nota oficial'), 'notesForAI ausente: ' + JSON.stringify(read.note).slice(0, 300))
+  // aparece destacada na leitura
+  await clickBtn('Ler')
+  await waitFor(`!!document.querySelector('.vault-md blockquote.callout-ia .callout-ia-title')`, 3000, 'quadro "Nota para a IA" na leitura')
+  await clickBtn('Lado a lado')
+  // instruções para o vault inteiro
+  await clickTitle('Instruções para a IA neste vault')
+  await waitFor(`!!document.querySelector('textarea[aria-label="Instruções para a IA"]')`, 3000, 'diálogo de instruções')
+  await setVal('textarea[aria-label="Instruções para a IA"]', '- Use sempre tags em português.\n- Nunca mexa em 03-Projetos.')
+  await clickBtn('Salvar', `document.querySelector('[role=dialog]')`)
+  await waitFor(`!document.querySelector('textarea[aria-label="Instruções para a IA"]')`, 3000, 'salvar instruções')
+  const agents = readFileSync(path.join(vaultsRoot, name, 'AGENTS.md'), 'utf8')
+  assert(agents.includes('Nunca mexa em 03-Projetos.') && agents.includes('## Regras do vault'), 'AGENTS.md: ' + agents.slice(0, 300))
+  const ctx = await ev(`window.nativeVault.call('context', ${js(name)})`)
+  assert(ctx.ownerInstructions?.includes('tags em português'), 'instruções não chegam ao contexto da IA')
+  // versões: a versão sem a nota para a IA aparece, com a diferença, e dá para restaurar
+  await clickBtn('Versões')
+  await waitFor(`document.querySelectorAll('[data-versions] button').length >= 1 && (document.querySelector('[data-version-diff]')?.innerText || '').includes('+ > [!nota-para-ia]')`, 4000, 'lista de versões com a diferença')
+  await clickBtn('Restaurar esta versão')
+  await waitFor(`!document.querySelector('[data-versions]') && !(document.querySelector('[data-vault-editor]')?.value || '').includes('[!nota-para-ia]')`, 5000, 'restaurar versão')
+  assert(!readFileSync(file, 'utf8').includes('[!nota-para-ia]'), 'o arquivo não voltou para a versão anterior')
+  const vs = await ev(`window.nativeVault.call('versions', ${js(name)}, '02-Notas/mitocondria.md')`)
+  assert(vs.length >= 2 && vs[0].replacedBy === 'você (app)', 'a restauração não guardou a versão atual: ' + JSON.stringify(vs.slice(0, 2)))
+  await clickTitle('Voltar às anotações')
+})
+
+test('vaults de IA: triagem da inbox (descartar e virar nota) e backup dos vaults', async () => {
+  await clickTitle('Vaults de IA')
+  await waitFor(`[...document.querySelectorAll('[data-vault-file]')].length > 3`, 5000, 'tela de vaults')
+  await prep()
+  const name = await vaultName()
+  await clickBtn('Triagem')
+  await waitFor(`document.querySelectorAll('[data-triage-item]').length >= 2`, 4000, 'itens da triagem')
+  // descartar a conversa importada
+  await ev(`[...document.querySelectorAll('[data-triage-item]')].find(d => d.innerText.includes('Plano de estudos')).click(); true`)
+  await waitFor(`(document.querySelector('[data-triage-preview]')?.innerText || '').includes('Semana 1')`, 3000, 'prévia do item')
+  await ev(`[...document.querySelectorAll('[role=dialog] button')].find(b => b.innerText.trim() === 'Descartar').click(); true`)
+  await waitFor(`(document.querySelector('[data-triage-msg]')?.innerText || '').includes('1 item(ns) descartado')`, 4000, 'descartar')
+  const processed = readdirSync(path.join(vaultsRoot, name, '00-Inbox', '_processados'))
+  assert(processed.some((f) => f.includes('plano-de-estudos')), 'não foi para _processados: ' + processed)
+  // virar nota: a captura "ideia solta"
+  await ev(`[...document.querySelectorAll('[data-triage-item]')].find(d => d.innerText.includes('ideia solta')).click(); true`)
+  await clickBtn('Virar nota')
+  await waitFor(`!!document.querySelector('[data-triage-form]')`, 3000, 'formulário de virar nota')
+  await setVal('input[aria-label="Título da nota"]', 'Cloroplastos para estudar')
+  await setVal('input[aria-label="Resumo da nota"]', 'Estudar cloroplastos e comparar com a mitocôndria.')
+  await setVal('input[aria-label="Tags da nota"]', 'biologia')
+  await clickBtn('Criar nota e arquivar o original')
+  await waitFor(`(document.querySelector('[data-triage-msg]')?.innerText || '').includes('Nota criada: 02-Notas/cloroplastos-para-estudar.md')`, 4000, 'nota criada pela triagem')
+  assert(existsSync(path.join(vaultsRoot, name, '02-Notas', 'cloroplastos-para-estudar.md')), 'arquivo da nota não existe')
+  await closeDialogs()
+  // backup dos vaults: conecta o OneDrive falso só para este teste (o teste de backup do app, mais adiante, começa do zero)
+  const bk0 = await ev(`window.nativeBackup.info()`)
+  if (!bk0.folderOk) await ev(`window.nativeBackup.connect('onedrive')`)
+  await clickTitle('Backup dos vaults')
+  await waitFor(`!!document.querySelector('[data-vault-backups]') || !!document.querySelector('[data-vault-backup-nofolder]')`, 4000, 'diálogo de backup dos vaults')
+  const hasFolder = await ev(`!!document.querySelector('[data-vault-backups]')`)
+  assert(hasFolder, 'a pasta de backup conectada não foi reconhecida')
+  await clickBtn('Fazer backup dos vaults agora')
+  await waitFor(`(document.querySelector('[data-vault-backup-msg]')?.innerText || '').includes('Backup feito')`, 10000, 'backup dos vaults')
+  const info = await ev(`window.nativeVault.call('vaultBackups')`)
+  assert(existsSync(path.join(info.folder, name, '02-Notas', 'cloroplastos-para-estudar.md')) && !existsSync(path.join(info.folder, name, '.ai', 'embeddings.json')), 'espelho do vault incompleto em ' + info.folder)
+  await closeDialogs()
+  if (!bk0.folderOk) {
+    await ev(`window.nativeBackup.set({ folder: null })`)
+    rmSync(path.dirname(info.folder), { recursive: true, force: true })
+  }
+  await clickTitle('Voltar às anotações')
+})
+
+test('vaults de IA: conectar outros agentes e salvar sessões do Claude Code sozinho (gatilho no .exe)', async () => {
+  await clickTitle('Vaults de IA')
+  await waitFor(`[...document.querySelectorAll('[data-vault-file]')].length > 3`, 5000, 'tela de vaults')
+  await prep()
+  const name = await vaultName()
+  await clickTitle('Conectar um agente')
+  await clickBtn('OpenBot')
+  await waitFor(`(document.querySelector('[data-connect-agent="openbot"]')?.innerText || '').includes('ELECTRON_RUN_AS_NODE=1')`, 3000, 'campos do OpenBot')
+  const ob = await ev(`document.querySelector('[data-connect-agent="openbot"]').innerText`)
+  assert(ob.includes('Notepad Everywhere.exe') && ob.includes('mcp-server.cjs') && ob.includes('stdio'), 'campos do OpenBot incompletos')
+  await clickBtn('Codex')
+  await waitFor(`(document.querySelector('[data-connect-agent="codex"]')?.innerText || '').includes('[mcp_servers.notepad-vaults]')`, 3000, 'TOML do Codex')
+  await clickBtn('Hermes')
+  await waitFor(`(document.querySelector('[data-connect-agent="hermes"]')?.innerText || '').includes('mcp_servers:')`, 3000, 'YAML do Hermes')
+  await clickBtn('Gemini CLI')
+  await clickBtn('Adicionar ao Gemini CLI')
+  await waitFor(`(document.querySelector('[data-connect-msg]')?.innerText || '').includes('Pronto')`, 3000, 'instalar no Gemini CLI')
+  const gem = JSON.parse(readFileSync(path.join(fakeHome.gemini, 'settings.json'), 'utf8'))
+  assert(gem.mcpServers['notepad-vaults'].env.ELECTRON_RUN_AS_NODE === '1', 'Gemini CLI sem o servidor')
+  // Claude Code: ligar o salvamento automático
+  await clickBtn('Claude Code')
+  await waitFor(`!!document.querySelector('[data-cc-auto]')`, 3000, 'opção de salvar sessões')
+  await clickBtn('Ligar', `document.querySelector('[data-cc-auto]')`)
+  await waitFor(`!!document.querySelector('[data-cc-auto-on]')`, 4000, 'salvamento ligado')
+  const settings = JSON.parse(readFileSync(path.join(fakeHome.claude, 'settings.json'), 'utf8'))
+  const cmd = settings.hooks.SessionEnd.at(-1).hooks[0].command
+  assert(cmd.includes('Notepad Everywhere.exe') && cmd.endsWith('--sync-claude-code'), 'gatilho: ' + cmd)
+  await closeDialogs()
+  // uma sessão do Claude Code termina: o gatilho roda o .exe, que importa sem abrir janela (com o app aberto)
+  const dir = path.join(fakeHome.claude, 'projects', 'D--meu-projeto')
+  mkdirSync(dir, { recursive: true })
+  const now = new Date().toISOString()
+  writeFileSync(path.join(dir, 'sessao-e2e.jsonl'), [
+    JSON.stringify({ type: 'custom-title', customTitle: 'Sessão do teste', sessionId: 'sessao-e2e' }),
+    JSON.stringify({ type: 'user', sessionId: 'sessao-e2e', cwd: 'D:\\meu-projeto', timestamp: now, message: { role: 'user', content: 'Crie a tela de login' } }),
+    JSON.stringify({ type: 'assistant', sessionId: 'sessao-e2e', timestamp: now, message: { role: 'assistant', content: [{ type: 'text', text: 'Tela criada.' }] } }),
+  ].join('\n') + '\n')
+  const t0 = Date.now()
+  const out = execFileSync(EXE, [`--user-data-dir=${profile}`, '--sync-claude-code'], { env: { ...process.env, ...fakeEnv }, encoding: 'utf8', timeout: 60000 })
+  const secs = (Date.now() - t0) / 1000
+  const ccDir = path.join(vaultsRoot, name, '00-Inbox', 'claude-code')
+  assert(existsSync(ccDir) && readdirSync(ccDir).some((f) => f.includes('meu-projeto-sessao-do-teste')), 'sessão não importada pelo gatilho. Saída: ' + out)
+  assert(secs < 30, `o gatilho demorou ${secs} s`)
+  await waitFor(`[...document.querySelectorAll('[data-vault-file]')].some(b => b.dataset.vaultFile.startsWith('00-Inbox/claude-code/'))`, 6000, 'sessão aparecer na árvore do app aberto')
+  console.log(`      (gatilho do Claude Code: ${secs.toFixed(1)} s)`)
+  await clickTitle('Voltar às anotações')
+})
+
 test('impressão: caderno inteiro, glossário, lacunas ocultas e canvas desenhado', async () => {
   await openPage('Mapa Mental')
   await clickTitle('Imprimir')
@@ -1061,7 +1368,10 @@ test('backup em pasta e restauração com mídias', async () => {
   await waitFor(`!!${btnExpr('Conectar OneDrive')}`, 3000, 'diálogo de backup')
   await clickBtn('Conectar OneDrive')
   await waitFor(`window.nativeBackup.info().then(i => i.files.length === 1 && i.files[0].size > 100000)`, 15000, 'primeiro backup gravado')
-  assert(readdirSync(path.join(cloud, 'Notepad Everywhere Backups')).length === 1, 'arquivo de backup não está na pasta')
+  const inCloud = readdirSync(path.join(cloud, 'Notepad Everywhere Backups'))
+  assert(inCloud.filter((f) => f.endsWith('.zip')).length === 1, 'arquivo de backup não está na pasta')
+  // o backup automático também espelha os vaults ao lado (Vaults/<nome>)
+  await waitFor(`window.nativeVault.call('vaultBackups').then(r => r.vaults.length >= 1)`, 10000, 'vaults espelhados junto com o backup')
   await closeDialogs()
   // muda os dados e restaura o backup: a página nova some e as mídias continuam
   const n = await rows()
@@ -1122,6 +1432,8 @@ try {
       results.push(`  ✘ ${t.name}\n      ${String(e.message || e).split('\n')[0]}`)
       await closeDialogs().catch(() => {})
       await ev(`document.querySelectorAll('[data-pop-depth="-1"] button[title="Fechar"]').forEach(b => b.click())`).catch(() => {})
+      // um teste que falhou dentro da tela de Vaults não pode derrubar os seguintes
+      await ev(`document.querySelector('button[title^="Voltar às anotações"]')?.click(); true`).catch(() => {})
     }
     console.log(results[results.length - 1])
   }
@@ -1134,7 +1446,7 @@ try {
   } catch {}
   child.kill()
   await sleep(800)
-  for (const d of [profile, cloud]) {
+  for (const d of [profile, cloud, vaultsRoot, fakeRoot]) {
     try {
       rmSync(d, { recursive: true, force: true })
     } catch {}

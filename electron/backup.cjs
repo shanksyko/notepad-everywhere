@@ -56,7 +56,7 @@ function list() {
     .sort((a, b) => b.mtime - a.mtime)
 }
 
-function setup(getWindow) {
+function setup(getWindow, { afterWrite } = {}) {
   ipcMain.handle('backup:info', () => {
     const c = load()
     return { config: c, detected: detect(), folderOk: isDir(c.folder), files: list() }
@@ -115,6 +115,7 @@ function setup(getWindow) {
         fs.unlinkSync(path.join(c.folder, old.name))
       } catch {}
     }
+    if (afterWrite) afterWrite(c.folder)
     return { name, files: list() }
   })
 
@@ -156,4 +157,9 @@ function guardClose(win, finish) {
   })
 }
 
-module.exports = { setup, guardClose }
+const folder = () => {
+  const c = load()
+  return isDir(c.folder) ? c.folder : null
+}
+
+module.exports = { setup, guardClose, folder }

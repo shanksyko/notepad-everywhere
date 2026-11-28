@@ -16,6 +16,7 @@ Bloco de notas em árvore para estudar, com glossário vivo, repetição espaça
 - **Imprimir / salvar em PDF** uma página ou o caderno inteiro.
 - **Notificações**: lembretes próprios, perguntas de revisão e avisos do Pomodoro; opcionalmente em segundo plano, na bandeja do sistema.
 - 11 temas, atalhos de teclado configuráveis e um botão para cada função.
+- **Vaults de IA:** um segundo cérebro em Markdown no formato do Obsidian (vários vaults isolados, frontmatter padronizado, MOCs automáticos, busca híbrida com embeddings locais, grafo, saúde do vault) com um servidor MCP para o Claude e outros agentes lerem e escreverem nas notas. Veja [docs/vaults-de-ia.md](docs/vaults-de-ia.md).
 
 ## Instalar
 
