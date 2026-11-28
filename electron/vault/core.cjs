@@ -1302,9 +1302,57 @@ class VaultRegistry {
       return { vaults: [], active: null }
     }
   }
+  /** Grava a lista de vaults de forma atômica (arquivo temporário + troca). */
   save(c) {
     fs.mkdirSync(path.dirname(this.configPath), { recursive: true })
-    fs.writeFileSync(this.configPath, JSON.stringify(c, null, 2) + '\n')
+    const tmp = this.configPath + '.tmp-' + process.pid
+    fs.writeFileSync(tmp, JSON.stringify(c, null, 2) + '\n')
+    for (let i = 0; ; i++) {
+      try {
+        fs.renameSync(tmp, this.configPath)
+        return
+      } catch (e) {
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(e.code) || i >= 40) {
+          try {
+            fs.unlinkSync(tmp)
+          } catch {}
+          throw e
+        }
+        sleep(15 + i * 10)
+      }
+    }
+  }
+  /**
+   * Altera a lista de vaults com trava entre processos: vários agentes (cada um com seu servidor MCP) e o app
+   * podem criar ou cadastrar vaults ao mesmo tempo sem que um apague o que o outro acabou de gravar.
+   */
+  mutate(fn) {
+    fs.mkdirSync(path.dirname(this.configPath), { recursive: true })
+    const lock = this.configPath + '.lock'
+    const t0 = Date.now()
+    for (let i = 0; ; i++) {
+      try {
+        fs.writeFileSync(lock, String(process.pid), { flag: 'wx' })
+        break
+      } catch (e) {
+        if (e.code !== 'EEXIST' && e.code !== 'EPERM' && e.code !== 'EBUSY') throw e
+        try {
+          if (Date.now() - fs.statSync(lock).mtimeMs > 10000) fs.unlinkSync(lock)
+        } catch {}
+        if (Date.now() - t0 > 20000) throw new Error('A lista de vaults está ocupada por outra alteração. Tente de novo.')
+        sleep(10 + Math.min(80, i * 5))
+      }
+    }
+    try {
+      const c = this.load()
+      const r = fn(c)
+      this.save(c)
+      return r
+    } finally {
+      try {
+        fs.unlinkSync(lock)
+      } catch {}
+    }
   }
   list() {
     const c = this.load()
@@ -1327,41 +1375,42 @@ class VaultRegistry {
   create(name, parent) {
     name = String(name || '').trim()
     if (!name) throw new Error('Dê um nome ao vault.')
-    const c = this.load()
-    if (c.vaults.some((v) => v.name.toLowerCase() === name.toLowerCase())) throw new Error(`Já existe um vault chamado "${name}".`)
-    const root = path.join(parent || this.defaultRoot, name.replace(/[\\/:*?"<>|]/g, '_'))
-    new Vault(root, { name, modelCache: this.modelCache }).scaffold()
-    c.vaults.push({ name, path: root })
-    if (!c.active) c.active = name
-    this.save(c)
+    this.mutate((c) => {
+      if (c.vaults.some((v) => v.name.toLowerCase() === name.toLowerCase())) throw new Error(`Já existe um vault chamado "${name}".`)
+      const root = path.join(parent || this.defaultRoot, name.replace(/[\\/:*?"<>|]/g, '_'))
+      new Vault(root, { name, modelCache: this.modelCache }).scaffold()
+      c.vaults.push({ name, path: root })
+      if (!c.active) c.active = name
+    })
     return this.get(name)
   }
   /** Cadastra uma pasta que já existe (ex.: um vault do Obsidian). A estrutura padrão é criada sem mexer no que existe. */
   attach(root, name) {
     root = path.resolve(root)
     if (!fs.existsSync(root)) throw new Error('Pasta não encontrada: ' + root)
-    const c = this.load()
     name = String(name || path.basename(root)).trim()
-    if (c.vaults.some((v) => path.resolve(v.path) === root)) throw new Error('Essa pasta já é um vault cadastrado.')
-    if (c.vaults.some((v) => v.name.toLowerCase() === name.toLowerCase())) name = `${name} (${c.vaults.length + 1})`
-    new Vault(root, { name, modelCache: this.modelCache }).scaffold()
-    c.vaults.push({ name, path: root })
-    if (!c.active) c.active = name
-    this.save(c)
+    name = this.mutate((c) => {
+      if (c.vaults.some((v) => path.resolve(v.path) === root)) throw new Error('Essa pasta já é um vault cadastrado.')
+      if (c.vaults.some((v) => v.name.toLowerCase() === name.toLowerCase())) name = `${name} (${c.vaults.length + 1})`
+      new Vault(root, { name, modelCache: this.modelCache }).scaffold()
+      c.vaults.push({ name, path: root })
+      if (!c.active) c.active = name
+      return name
+    })
     return this.get(name)
   }
   /** Tira do cadastro (os arquivos continuam no disco). */
   detach(name) {
-    const c = this.load()
-    c.vaults = c.vaults.filter((v) => v.name !== name)
-    if (c.active === name) c.active = c.vaults[0]?.name || null
-    this.save(c)
+    this.mutate((c) => {
+      c.vaults = c.vaults.filter((v) => v.name !== name)
+      if (c.active === name) c.active = c.vaults[0]?.name || null
+    })
   }
   setActive(name) {
     const v = this.get(name)
-    const c = this.load()
-    c.active = v.name
-    this.save(c)
+    this.mutate((c) => {
+      c.active = v.name
+    })
     return v
   }
 }

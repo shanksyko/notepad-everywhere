@@ -1,5 +1,26 @@
 // Processo principal do Electron: abre o app compilado (dist/) em uma janela própria, sem servidor.
 const { app, BrowserWindow, protocol, net, shell, ipcMain, dialog, Tray, Menu, nativeImage } = require('electron')
+
+// Servidor MCP aberto por um agente que NÃO repassou ELECTRON_RUN_AS_NODE=1 (alguns ignoram as variáveis de
+// ambiente da configuração): em vez de abrir o app (que se fecharia por já estar aberto, e o agente veria
+// "o servidor parou"), relança este mesmo executável no modo Node, ligado direto aos canais do agente.
+{
+  // (aceita o caminho com aspas sobrando, como alguns agentes passam quando o campo "argumentos" leva aspas)
+  const i = process.argv.findIndex((a, k) => k > 0 && /[\\/]mcp-server\.cjs["']?$/i.test(a))
+  if (i > 0) {
+    app.disableHardwareAcceleration()
+    const { spawn } = require('node:child_process')
+    const args = process.argv.slice(i).map((a) => a.replace(/^["']|["']$/g, ''))
+    const child = spawn(process.execPath, args, { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'inherit', windowsHide: true })
+    child.on('exit', (code) => app.exit(code == null ? 0 : code))
+    child.on('error', (e) => {
+      process.stderr.write('Falha ao iniciar o servidor MCP: ' + e.message + '\n')
+      app.exit(1)
+    })
+    return
+  }
+}
+
 const path = require('node:path')
 const fs = require('node:fs')
 const { pathToFileURL } = require('node:url')

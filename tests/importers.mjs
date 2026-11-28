@@ -605,6 +605,23 @@ await step('configuração para outros agentes: JSON, TOML do Codex, YAML do Her
   assert(g.theme === 'x' && g.mcpServers.outro && g.mcpServers['notepad-vaults'].command === server.command && fs.existsSync(gp + '.bak-notepad'), 'gemini')
 })
 
+await step('vários processos criando vaults ao mesmo tempo: nenhum some da lista', async () => {
+  const { spawn } = await import('node:child_process')
+  const cfg = path.join(tmp, 'concorrencia', 'vaults.json')
+  const core = require.resolve('../electron/vault/core.cjs')
+  const code = `const { VaultRegistry } = require(${JSON.stringify(core)}); const r = new VaultRegistry(${JSON.stringify(cfg)}, { defaultRoot: ${JSON.stringify(path.join(tmp, 'concorrencia', 'v'))} }); const n = process.argv[1]; for (let i = 0; i < 3; i++) r.create(n + '-' + i); r.setActive(n + '-0')`
+  const run = (n) => new Promise((res, rej) => {
+    const p = spawn(process.execPath, ['-e', code, n], { stdio: ['ignore', 'ignore', 'pipe'] })
+    let err = ''
+    p.stderr.on('data', (d) => (err += d))
+    p.on('exit', (c) => (c ? rej(new Error(n + ': ' + err.split('\n').find((l) => /Error/.test(l)))) : res()))
+  })
+  await Promise.all(Array.from({ length: 8 }, (_, i) => run('P' + i)))
+  const list = JSON.parse(fs.readFileSync(cfg, 'utf8')).vaults.map((v) => v.name)
+  assert(list.length === 24 && new Set(list).size === 24, `esperava 24 vaults, veio ${list.length}: ${list.join(',')}`)
+  assert(!fs.existsSync(cfg + '.lock'), 'trava ficou para trás')
+})
+
 fs.rmSync(tmp, { recursive: true, force: true })
 console.log(`\n${pass} passaram, ${failed} falharam.`)
 process.exit(failed ? 1 : 0)

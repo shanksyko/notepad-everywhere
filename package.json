@@ -1,7 +1,7 @@
 {
   "name": "notepad-everywhere",
   "private": true,
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Anotações hierárquicas, glossário vivo e repetição espaçada",
   "author": "Notepad Everywhere",
   "license": "MIT",

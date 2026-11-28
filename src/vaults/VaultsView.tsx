@@ -1764,7 +1764,7 @@ function ConnectDialog({ onClose }: { onClose: () => void }) {
           )}
           {agent === 'openbot' && (
             <>
-              <div className="text-muted">No OpenBot: Configurações → MCP → adicionar servidor. Escolha o tipo <b>stdio</b> (comando local) e preencha os campos com o que está abaixo. Se ele pedir os argumentos um por linha, use um só: o caminho do script.</div>
+              <div className="text-muted">No OpenBot: Configurações → MCP → adicionar servidor. Escolha o tipo <b>stdio</b> (comando local) e preencha os campos com o que está abaixo. Se ele pedir os argumentos um por linha, use um só: o caminho do script. As variáveis de ambiente são opcionais: se o OpenBot não tiver esse campo, ou ignorar o que você colar, o servidor funciona do mesmo jeito.</div>
               {(
                 [
                   ['Nome', a.fields.name],

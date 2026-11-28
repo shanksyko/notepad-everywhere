@@ -48,7 +48,6 @@ function claudeCodeAutoStatus(registry) {
  * "SessionEnd" no settings.json do Claude Code (com cópia .bak-notepad antes); ao desligar, tira só o nosso gatilho.
  */
 function setClaudeCodeAuto(registry, vault, exe) {
-  const c = registry.load()
   const p = claudeSettingsPath()
   const s = readJson(p, {})
   s.hooks = s.hooks || {}
@@ -56,15 +55,16 @@ function setClaudeCodeAuto(registry, vault, exe) {
   if (vault) {
     registry.get(vault) // confere que existe
     s.hooks.SessionEnd = [...without, { hooks: [{ type: 'command', command: hookCommand(exe), timeout: 120 }] }]
-    c.claudeCodeSync = { vault, lastMs: (c.claudeCodeSync && c.claudeCodeSync.vault === vault && c.claudeCodeSync.lastMs) || 0 }
   } else {
     if (without.length) s.hooks.SessionEnd = without
     else delete s.hooks.SessionEnd
     if (!Object.keys(s.hooks).length) delete s.hooks
-    delete c.claudeCodeSync
   }
   writeJsonWithBackup(p, s)
-  registry.save(c)
+  registry.mutate((c) => {
+    if (vault) c.claudeCodeSync = { vault, lastMs: (c.claudeCodeSync && c.claudeCodeSync.vault === vault && c.claudeCodeSync.lastMs) || 0 }
+    else delete c.claudeCodeSync
+  })
   return claudeCodeAutoStatus(registry)
 }
 
@@ -77,8 +77,9 @@ function syncClaudeCode(registry, { actor = 'sistema (Claude Code)' } = {}) {
   // margem de 2 min: uma sessão que ainda estava sendo gravada na última vez entra de novo (e é só atualizada)
   const ex = importers.readClaudeCode({ sinceMs: Math.max(0, (cfg.lastMs || 0) - 120000) })
   const r = registry.get(cfg.vault).importConversations(ex.chats, { actor, kind: 'claude-code', redact: true })
-  const c2 = registry.load()
-  if (c2.claudeCodeSync) (c2.claudeCodeSync.lastMs = started), registry.save(c2)
+  registry.mutate((c2) => {
+    if (c2.claudeCodeSync) c2.claudeCodeSync.lastMs = started
+  })
   return { vault: cfg.vault, ...r, total: ex.total }
 }
 
