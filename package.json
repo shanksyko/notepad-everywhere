@@ -32,7 +32,8 @@
       "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**",
       "!node_modules/@huggingface/transformers/dist/*.web*",
       "!node_modules/@huggingface/transformers/dist/*.min.*",
-      "!node_modules/@huggingface/transformers/dist/ort-*"
+      "!node_modules/@huggingface/transformers/dist/ort-*",
+      "!node_modules/@huggingface/transformers/.cache/**"
     ],
     "publish": {
       "provider": "github",
