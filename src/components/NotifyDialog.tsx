@@ -172,7 +172,14 @@ export function NotifyDialog() {
         {/* ---------- Segundo plano ---------- */}
         {nativeApp && cfg && (
           <div className="flex flex-col gap-2">
-            <Head>Com a janela fechada</Head>
+            <Head>Bandeja e janela fechada</Head>
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input type="checkbox" checked={cfg.minimizeToTray !== false} onChange={async (e) => setCfg(await nativeApp!.setConfig({ minimizeToTray: e.target.checked }))} className="mt-0.5 accent-[var(--accent)]" data-minimize-to-tray />
+              <span className="text-[13px]">
+                Minimizar para a bandeja
+                <span className="block text-[11.5px] text-muted">O botão de minimizar esconde a janela no ícone ao lado do relógio (some da barra de tarefas). Clique no ícone para voltar.</span>
+              </span>
+            </label>
             <label className="flex items-start gap-2.5 cursor-pointer">
               <input type="checkbox" checked={cfg.background} onChange={async (e) => setCfg(await nativeApp!.setConfig({ background: e.target.checked }))} className="mt-0.5 accent-[var(--accent)]" />
               <span className="text-[13px]">

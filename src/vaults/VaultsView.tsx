@@ -504,12 +504,12 @@ export function VaultsView() {
   return (
     <div className="h-full flex flex-col min-w-0 flex-1">
       {/* ---------- barra superior ---------- */}
-      <div className="flex items-center gap-1.5 px-3 h-11 border-b border-line bg-panel shrink-0 flex-wrap">
+      <div className="@container flex items-center gap-1.5 px-3 min-h-11 py-1 border-b border-line bg-panel shrink-0" data-vault-toolbar>
         <button className="icon-btn" title="Voltar às anotações" onClick={() => useStore.setState({ view: 'page' })}>
           <ArrowLeft size={16} />
         </button>
         <Bot size={16} className="text-accent" />
-        <span className="font-semibold mr-1">Vaults de IA</span>
+        <span className="font-semibold mr-1 whitespace-nowrap hidden @[1000px]:inline">Vaults de IA</span>
         <select value={vault || ''} onChange={(e) => setVault(e.target.value)} title="Vault aberto" className="!py-0.5 text-[13px] max-w-[180px]">
           {!list?.vaults.length && <option value="">— nenhum vault —</option>}
           {list?.vaults.map((v) => (
@@ -529,19 +529,19 @@ export function VaultsView() {
           <Unplug size={15} />
         </button>
         <span className="w-px h-5 bg-line mx-1" />
-        <button className="btn" disabled={!vault} onClick={() => setModal('newNote')}>
-          <FilePlus2 size={13} /> Nova nota
+        <button className="btn" disabled={!vault} onClick={() => setModal('newNote')} title="Nova nota">
+          <FilePlus2 size={13} /> <span className="hidden @[1180px]:inline">Nova nota</span>
         </button>
         <button className="btn" disabled={!vault} onClick={() => setModal('capture')} title="Captura rápida na 00-Inbox">
-          <Inbox size={13} /> Capturar
+          <Inbox size={13} /> <span className="hidden @[1180px]:inline">Capturar</span>
         </button>
         <button className="btn" disabled={!vault} onClick={() => setModal('triage')} title="Triagem da Inbox: virar nota, descartar ou pular, um item por vez ou vários de uma vez">
-          <ListChecks size={13} /> Triagem
+          <ListChecks size={13} /> <span className="hidden @[1180px]:inline">Triagem</span>
         </button>
         <button className="btn" disabled={!vault} onClick={() => setModal('importClaude')} title="Importar conversas do Claude, Claude Code, ChatGPT ou Gemini para a 00-Inbox">
-          <MessagesSquare size={13} /> Importar conversas
+          <MessagesSquare size={13} /> <span className="hidden @[1180px]:inline">Importar conversas</span>
         </button>
-        <div className="relative ml-1 flex-1 min-w-[180px] max-w-[360px]">
+        <div className="relative ml-1 flex-1 min-w-[140px] max-w-[360px]">
           <Search size={13} className="absolute left-2 top-1/2 -translate-y-1/2 text-muted" />
           <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && runSearch()} placeholder="Busca híbrida (termos + significado + grafo)…" className="w-full !pl-7 text-[13px]" aria-label="Buscar no vault" />
         </div>
@@ -568,7 +568,7 @@ export function VaultsView() {
           <RefreshCw size={15} />
         </button>
         <button className="btn btn-accent" title="Conectar um agente de IA (Claude, OpenBot, Gemini, Codex, Hermes…) a estes vaults" onClick={() => setModal('connect')}>
-          <Sparkles size={13} /> Conectar IA
+          <Sparkles size={13} /> <span className="hidden @[900px]:inline">Conectar IA</span>
         </button>
       </div>
       {progress && (
@@ -609,7 +609,7 @@ export function VaultsView() {
       ) : (
         <div className="flex-1 flex min-h-0">
           {/* ---------- árvore / resultados ---------- */}
-          <aside className="w-[260px] shrink-0 border-r border-line bg-panel flex flex-col min-h-0">
+          <aside className="w-[220px] xl:w-[260px] shrink-0 border-r border-line bg-panel flex flex-col min-h-0">
             {results ? (
               <div className="flex-1 overflow-auto p-1.5" data-vault-results>
                 <div className="flex items-center text-[10px] uppercase tracking-wider text-muted px-2 py-1">
@@ -655,18 +655,22 @@ export function VaultsView() {
               <div className="flex-1 flex items-center justify-center text-muted">Escolha uma nota na árvore.</div>
             ) : (
               <>
-                <div className="flex items-center gap-2 px-4 h-10 border-b border-line bg-panel shrink-0">
+                {/* em janelas estreitas o título e o caminho encolhem (com "…"); os botões nunca quebram linha */}
+                <div className="@container flex items-center gap-2 px-4 h-10 border-b border-line bg-panel shrink-0 min-w-0" data-note-header>
                   {cur && <TypeDot type={cur.type} />}
-                  <span className="font-semibold truncate">{fm.title || cur?.title}</span>
-                  <span className="text-xs text-muted truncate">{current}</span>
-                  <span className="flex-1" />
-                  <button className="btn !py-0.5 text-xs" title="Versões anteriores desta nota (desfazer alterações suas ou de uma IA)" onClick={() => setModal('versions')}>
-                    <History size={12} /> Versões
+                  <span className="font-semibold truncate min-w-[60px] shrink" title={fm.title || cur?.title}>
+                    {fm.title || cur?.title}
+                  </span>
+                  <span className="text-xs text-muted truncate min-w-0 flex-1" title={current}>
+                    {current}
+                  </span>
+                  <button className="btn !py-0.5 text-xs shrink-0 whitespace-nowrap" title="Versões anteriores desta nota (desfazer alterações suas ou de uma IA)" onClick={() => setModal('versions')}>
+                    <History size={12} /> <span className="hidden @[520px]:inline">Versões</span>
                   </button>
-                  <span className="text-[11px] text-muted w-16 text-right" data-save-state={saved}>
+                  <span className="text-[11px] text-muted w-16 text-right shrink-0 whitespace-nowrap" data-save-state={saved}>
                     {saved === 'saving' ? 'salvando…' : saved === 'dirty' ? 'editando…' : 'salvo'}
                   </span>
-                  <div className="flex rounded-md border border-line overflow-hidden text-xs">
+                  <div className="flex rounded-md border border-line overflow-hidden text-xs shrink-0">
                     {(
                       [
                         ['edit', 'Editar', PencilLine],
@@ -674,8 +678,8 @@ export function VaultsView() {
                         ['read', 'Ler', BookOpenText],
                       ] as const
                     ).map(([m, l, I]) => (
-                      <button key={m} className={'px-2 py-1 flex items-center gap-1 ' + (mode === m ? 'bg-panel2 text-fg' : 'text-muted')} onClick={() => setMode(m)}>
-                        <I size={12} /> {l}
+                      <button key={m} title={l} className={'px-2 py-1 flex items-center gap-1 whitespace-nowrap ' + (mode === m ? 'bg-panel2 text-fg' : 'text-muted')} onClick={() => setMode(m)}>
+                        <I size={12} /> <span className="hidden @[520px]:inline">{l}</span>
                       </button>
                     ))}
                   </div>
@@ -737,7 +741,7 @@ export function VaultsView() {
           </main>
 
           {/* ---------- painel direito ---------- */}
-          <aside className="w-[300px] shrink-0 border-l border-line bg-panel flex flex-col min-h-0">
+          <aside className="w-[250px] xl:w-[300px] shrink-0 border-l border-line bg-panel flex flex-col min-h-0">
             <div className="flex border-b border-line shrink-0">
               {(
                 [
@@ -747,8 +751,8 @@ export function VaultsView() {
                   ['ai', 'Contexto', Bot],
                 ] as const
               ).map(([t, l, I]) => (
-                <button key={t} className={'flex-1 h-10 flex items-center justify-center gap-1 text-[12.5px] border-b-2 ' + (right === t ? 'border-accent text-fg' : 'border-transparent text-muted hover:text-fg')} onClick={() => setRight(t)}>
-                  <I size={13} /> {l}
+                <button key={t} title={l} className={'flex-1 h-10 flex items-center justify-center gap-1 text-[12.5px] whitespace-nowrap border-b-2 ' + (right === t ? 'border-accent text-fg' : 'border-transparent text-muted hover:text-fg')} onClick={() => setRight(t)}>
+                  <I size={13} /> <span className={right === t ? '' : 'hidden xl:inline'}>{l}</span>
                 </button>
               ))}
             </div>

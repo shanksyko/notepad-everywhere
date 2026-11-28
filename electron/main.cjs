@@ -37,9 +37,9 @@ let appCfg = null
 function loadCfg() {
   if (!appCfg) {
     try {
-      appCfg = { background: false, startup: false, ...JSON.parse(fs.readFileSync(cfgPath(), 'utf8')) }
+      appCfg = { background: false, startup: false, minimizeToTray: true, ...JSON.parse(fs.readFileSync(cfgPath(), 'utf8')) }
     } catch {
-      appCfg = { background: false, startup: false }
+      appCfg = { background: false, startup: false, minimizeToTray: true }
     }
   }
   return appCfg
@@ -57,26 +57,44 @@ function showWindow() {
   win.focus()
 }
 
-/** Ícone ao lado do relógio: mantém lembretes e Pomodoro funcionando com a janela fechada. */
+/**
+ * Ícone ao lado do relógio. Aparece quando o app pode ficar escondido: ao minimizar (minimizar para a bandeja)
+ * ou ao fechar (segundo plano: lembretes e Pomodoro continuam funcionando).
+ */
+function trayMenu() {
+  const c = loadCfg()
+  return Menu.buildFromTemplate([
+    { label: 'Abrir o Notepad Everywhere', click: showWindow },
+    { type: 'separator' },
+    {
+      label: 'Minimizar para a bandeja',
+      type: 'checkbox',
+      checked: !!c.minimizeToTray,
+      click: (item) => {
+        appCfg.minimizeToTray = item.checked
+        saveCfg()
+        syncTray()
+        if (win && !win.isDestroyed()) win.webContents.send('app:config-changed', { ...appCfg, version: app.getVersion() })
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Sair',
+      click: () => {
+        quitting = true
+        if (win) win.close()
+        else app.quit()
+      },
+    },
+  ])
+}
 function syncTray() {
-  const want = loadCfg().background
+  const want = loadCfg().background || loadCfg().minimizeToTray
+  if (want && tray) tray.setContextMenu(trayMenu())
   if (want && !tray) {
     tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 }))
     tray.setToolTip('Notepad Everywhere')
-    tray.setContextMenu(
-      Menu.buildFromTemplate([
-        { label: 'Abrir o Notepad Everywhere', click: showWindow },
-        { type: 'separator' },
-        {
-          label: 'Sair',
-          click: () => {
-            quitting = true
-            if (win) win.close()
-            else app.quit()
-          },
-        },
-      ]),
-    )
+    tray.setContextMenu(trayMenu())
     tray.on('click', showWindow)
   } else if (!want && tray) {
     tray.destroy()
@@ -105,6 +123,16 @@ function createWindow() {
     else win.destroy()
   })
   win.setMenuBarVisibility(false)
+  // minimizar para a bandeja: some da barra de tarefas e fica só o ícone ao lado do relógio
+  win.on('minimize', () => {
+    if (!loadCfg().minimizeToTray || !tray) return
+    win.hide()
+    if (!appCfg.trayHintShown && tray.displayBalloon) {
+      tray.displayBalloon({ title: 'Notepad Everywhere', content: 'Continua aberto aqui na bandeja. Clique no ícone para voltar. (Dá para desligar em Notificações → Bandeja.)', iconType: 'info' })
+      appCfg.trayHintShown = true
+      saveCfg()
+    }
+  })
 
   // links externos abrem no navegador padrão; blobs (botão "Abrir" de arquivos) abrem em janela simples
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -193,6 +221,7 @@ app.whenReady().then(() => {
   ipcMain.handle('app:set-config', (_e, patch) => {
     loadCfg()
     if (patch && typeof patch.background === 'boolean') appCfg.background = patch.background
+    if (patch && typeof patch.minimizeToTray === 'boolean') appCfg.minimizeToTray = patch.minimizeToTray
     if (patch && typeof patch.startup === 'boolean') {
       appCfg.startup = patch.startup
       app.setLoginItemSettings({ openAtLogin: patch.startup, args: ['--hidden'] })

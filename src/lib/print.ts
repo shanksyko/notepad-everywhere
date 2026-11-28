@@ -154,6 +154,7 @@ export async function preparePrint(startId: string, opts: PrintOptions): Promise
 export interface AppConfig {
   background: boolean
   startup: boolean
+  minimizeToTray: boolean
   version: string
 }
 export interface UpdateState {

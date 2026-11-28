@@ -162,6 +162,14 @@ test('primeira abertura: boas-vindas e caderno vazio', async () => {
   await clickTitle('Mais opções')
   await clickBtn('Notificações na área de trabalho')
   await waitFor(`!!${btnExpr('Testar notificação')}`, 4000, 'diálogo de notificações abrir')
+  // minimizar para a bandeja: vem ligado e o botão liga/desliga de verdade
+  await waitFor(`!!document.querySelector('[data-minimize-to-tray]')`, 3000, 'opção minimizar para a bandeja')
+  assert(await ev(`document.querySelector('[data-minimize-to-tray]').checked`), 'minimizar para a bandeja deveria vir ligado')
+  assert((await ev(`window.nativeApp.getConfig()`)).minimizeToTray === true, 'configuração padrão sem minimizar para a bandeja')
+  await ev(`document.querySelector('[data-minimize-to-tray]').click(); true`)
+  await waitFor(`window.nativeApp.getConfig().then(c => c.minimizeToTray === false)`, 3000, 'desligar minimizar para a bandeja')
+  await ev(`document.querySelector('[data-minimize-to-tray]').click(); true`)
+  await waitFor(`window.nativeApp.getConfig().then(c => c.minimizeToTray === true)`, 3000, 'religar minimizar para a bandeja')
   await closeDialogs()
 })
 
