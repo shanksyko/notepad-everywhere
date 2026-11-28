@@ -1464,8 +1464,60 @@ function InstructionsDialog({ vault, onClose }: { vault: string; onClose: () => 
   )
 }
 
-type ImportResult = { kind: string; file: string; total: number; created: number; updated: number; unchanged: number; processed: number; empty: number; redacted: number; folder: string; first: string | null }
+type Missing = { filename: string; category: string; url: string | null }
+type ImportResult = {
+  kind: string
+  kinds?: { kind: string; created: number; updated: number }[]
+  file: string
+  total: number
+  created: number
+  updated: number
+  unchanged: number
+  processed: number
+  empty: number
+  redacted: number
+  folder: string
+  first: string | null
+  missing?: Missing[]
+  backup?: { done: boolean; folder?: string; reason?: string } | null
+  needDownload?: boolean
+  paths?: string[]
+}
 const KIND_LABEL: Record<string, string> = { claude: 'Claude', 'claude-code': 'Claude Code', chatgpt: 'ChatGPT', gemini: 'Gemini' }
+const CATEGORY_LABEL: Record<string, string> = { conversations: 'conversas', projects: 'projetos', design_chats: 'conversas de design', claude_code_cloud: 'Claude Code na nuvem' }
+
+function MissingFiles({ missing, folder, onRetry, busy }: { missing: Missing[]; folder?: string; onRetry?: () => void; busy: boolean }) {
+  const [opened, setOpened] = useState(0)
+  const urls = missing.map((m) => m.url).filter(Boolean) as string[]
+  return (
+    <div className="rounded-md border border-accent/40 bg-accent/5 px-3 py-2 text-[12.5px] flex flex-col gap-1.5" data-import-missing>
+      <div>
+        A exportação nova do Claude vem em partes: o <code>manifest-….json</code> só lista os arquivos. Baixe estes .zip para a mesma pasta do manifesto{folder ? <> (<code>{folder}</code>)</> : null}:
+      </div>
+      <ul className="list-disc pl-5">
+        {missing.map((m) => (
+          <li key={m.filename}>
+            <code>{m.filename}</code> — {CATEGORY_LABEL[m.category] || m.category}
+          </li>
+        ))}
+      </ul>
+      <div className="text-muted">Os links valem 24 h e podem parar de funcionar depois de usados: baixe cada arquivo até o fim. Se expirarem, peça a exportação de novo no Claude.</div>
+      <div className="flex gap-2 flex-wrap">
+        {urls.length > 0 && (
+          <button className="btn btn-accent" onClick={() => vcall<number>('openExportLinks', urls).then(setOpened)}>
+            <FolderOpen size={13} /> Abrir os {urls.length} links de download no navegador
+          </button>
+        )}
+        {onRetry && (
+          <button className="btn" disabled={busy} onClick={onRetry}>
+            {busy ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />} Já baixei — importar
+          </button>
+        )}
+      </div>
+      {opened > 0 && <div className="text-muted">{opened} link(s) aberto(s) no navegador. Quando os downloads terminarem, clique em "Já baixei — importar".</div>}
+    </div>
+  )
+}
 
 function ImportClaudeDialog({ vault, onClose, onImported, onOpen }: { vault: string; onClose: () => void; onImported: () => void; onOpen: (p: string) => void }) {
   const [tab, setTab] = useState<'file' | 'code'>('file')
@@ -1481,13 +1533,16 @@ function ImportClaudeDialog({ vault, onClose, onImported, onOpen }: { vault: str
     setBusy(true)
     setErr('')
     p.then((r) => {
-      if (r) (setRes(r), onImported())
+      if (!r) return
+      setRes(r)
+      if (!r.needDownload) onImported()
     })
       .catch((e) => setErr(e.message))
       .finally(() => setBusy(false))
   }
+  const done = res && !res.needDownload ? res : null
   return (
-    <Modal title="Importar conversas de IAs" icon={<MessagesSquare size={18} />} onClose={onClose} width={640}>
+    <Modal title="Importar conversas de IAs" icon={<MessagesSquare size={18} />} onClose={onClose} width={660}>
       <div className="flex rounded-md border border-line overflow-hidden text-[12.5px] self-start">
         <button className={'px-3 py-1 ' + (tab === 'file' ? 'bg-panel2 text-fg' : 'text-muted')} onClick={() => (setTab('file'), setRes(null))}>
           Arquivo exportado (Claude, ChatGPT, Gemini)
@@ -1499,7 +1554,7 @@ function ImportClaudeDialog({ vault, onClose, onImported, onOpen }: { vault: str
       {tab === 'file' ? (
         <div className="text-[12.5px] flex flex-col gap-1.5">
           <div>
-            <b>Claude</b> (site ou app): Configurações → Privacidade → <b>Exportar dados</b>. Chega um link por e-mail; baixe o <b>.zip</b>. Vêm as conversas e os projetos.
+            <b>Claude</b> (site ou app): Configurações → Privacidade → <b>Exportar dados</b>. Chega um e-mail com um arquivo <code>manifest-….json</code> e os links das partes (<code>conversations-000.zip</code>, <code>projects-000.zip</code>…). Escolha o manifesto: o app procura as partes na mesma pasta e, se faltar alguma, mostra os links. Também dá para escolher os .zip direto (vários de uma vez). O formato antigo, um .zip só, continua funcionando.
           </div>
           <div>
             <b>ChatGPT</b>: Configurações → Controles de dados → <b>Exportar dados</b>. Chega um link por e-mail; baixe o <b>.zip</b>.
@@ -1507,7 +1562,7 @@ function ImportClaudeDialog({ vault, onClose, onImported, onOpen }: { vault: str
           <div>
             <b>Gemini</b>: em takeout.google.com, marque só <b>Minha atividade</b> → "Apps do Gemini", e em "Vários formatos" escolha <b>JSON</b>. Importe o .zip ou o <code>MyActivity.json</code>. O Google não separa as conversas, então vira uma nota por dia.
           </div>
-          <div className="text-muted">O app descobre sozinho de qual IA é o arquivo. Pode importar de novo depois: as repetidas são puladas e as que continuaram são atualizadas.</div>
+          <div className="text-muted">O app descobre sozinho de qual IA é cada arquivo. Pode importar de novo depois: as repetidas são puladas e as que continuaram são atualizadas.</div>
         </div>
       ) : (
         <div className="text-[12.5px] flex flex-col gap-1.5">
@@ -1526,38 +1581,45 @@ function ImportClaudeDialog({ vault, onClose, onImported, onOpen }: { vault: str
         <input type="checkbox" checked={redact} onChange={(e) => setRedact(e.target.checked)} /> Tampar dados sensíveis (senhas, chaves de API, tokens, CPFs e cartões) antes de gravar
       </label>
       <div className="text-[12px] rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2" data-import-warning>
-        As conversas ficam em texto puro na pasta do vault. A detecção de dados sensíveis pega os formatos mais comuns, mas não tudo: revise a Inbox antes de pedir para a IA processar. Depois de importar, apague o .zip dos Downloads.
+        As conversas ficam em texto puro na pasta do vault. A detecção de dados sensíveis pega os formatos mais comuns, mas não tudo: revise a Inbox antes de pedir para a IA processar. Depois de importar, apague os arquivos baixados dos Downloads.
       </div>
       {err && <div className="text-[12.5px] text-red-400">{err}</div>}
-      {res && (
+      {res?.needDownload && <MissingFiles missing={res.missing || []} folder={(res as any).folder} busy={busy} onRetry={() => run(vcall<ImportResult>('importFile', vault, res.paths, { redact }))} />}
+      {done && (
         <div className="text-[12.5px] rounded-md border border-line px-3 py-2 flex flex-col gap-0.5" data-import-result>
           <div>
-            <b>{KIND_LABEL[res.kind] || res.kind}</b> · {res.file}: {res.total} conversa(s).
+            <b>{(done.kinds?.map((k) => KIND_LABEL[k.kind] || k.kind) || [KIND_LABEL[done.kind] || done.kind]).join(' + ')}</b> · {done.file}: {done.total} conversa(s).
           </div>
           <div>
-            <b>{res.created}</b> nova(s) · <b>{res.updated}</b> atualizada(s) · {res.unchanged} já estavam iguais · {res.processed} já processada(s) · {res.empty} vazia(s)
+            <b>{done.created}</b> nova(s) · <b>{done.updated}</b> atualizada(s) · {done.unchanged} já estavam iguais · {done.processed} já processada(s) · {done.empty} sem texto na exportação
           </div>
-          {redact && <div className={res.redacted ? 'text-amber-500' : 'text-muted'}>{res.redacted ? `${res.redacted} dado(s) sensível(is) tampado(s).` : 'Nenhum dado sensível encontrado.'}</div>}
+          {redact && <div className={done.redacted ? 'text-amber-500' : 'text-muted'}>{done.redacted ? `${done.redacted} dado(s) sensível(is) tampado(s).` : 'Nenhum dado sensível encontrado.'}</div>}
+          {done.backup && (
+            <div className={done.backup.done ? 'text-green-400' : 'text-amber-500'} data-import-backup>
+              {done.backup.done ? 'Backup feito: as conversas já estão na pasta de backup.' : `Ainda sem backup (${done.backup.reason}). Conecte uma pasta em "Backup dos vaults".`}
+            </div>
+          )}
           <div className="text-muted">Próximo passo: "Triagem" para decidir o que vira nota.</div>
         </div>
       )}
+      {done?.missing && done.missing.length > 0 && <MissingFiles missing={done.missing} busy={busy} />}
       <div className="flex justify-end gap-2">
-        {res?.first && (
-          <button className="btn" onClick={() => onOpen(res.first!)}>
+        {done?.first && (
+          <button className="btn" onClick={() => onOpen(done.first!)}>
             <FileText size={13} /> Abrir a primeira
           </button>
         )}
-        {res && (
-          <button className="btn" onClick={() => vcall('reveal', vault, res.folder + '/x.md')}>
+        {done && (
+          <button className="btn" onClick={() => vcall('reveal', vault, done.folder + '/x.md')}>
             <FolderOpen size={13} /> Abrir a pasta
           </button>
         )}
         <button className="btn" onClick={onClose}>
-          {res ? 'Fechar' : 'Cancelar'}
+          {done ? 'Fechar' : 'Cancelar'}
         </button>
         {tab === 'file' ? (
           <button className="btn btn-accent" disabled={busy} onClick={() => run(vcall<ImportResult | null>('importFile', vault, null, { redact }))}>
-            {busy ? <Loader2 size={13} className="animate-spin" /> : <MessagesSquare size={13} />} {res ? 'Importar outro arquivo' : 'Escolher arquivo…'}
+            {busy ? <Loader2 size={13} className="animate-spin" /> : <MessagesSquare size={13} />} {res ? 'Escolher outro arquivo…' : 'Escolher arquivo(s)…'}
           </button>
         ) : (
           <button className="btn btn-accent" disabled={busy || !cc?.sessions} onClick={() => run(vcall<ImportResult>('importClaudeCode', vault, { redact }))}>

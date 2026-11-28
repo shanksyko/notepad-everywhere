@@ -20,8 +20,16 @@ function makeRegistry() {
 }
 
 /** Chamado pelo gatilho do Claude Code ("Notepad Everywhere.exe --sync-claude-code"): sem janela. */
-function runClaudeCodeSync() {
-  return extras.syncClaudeCode(makeRegistry())
+function runClaudeCodeSync(backupFolder) {
+  const registry = makeRegistry()
+  const r = extras.syncClaudeCode(registry)
+  // as sessões novas já vão para o backup (se houver pasta de backup conectada)
+  if ((r.created || r.updated) && backupFolder) {
+    try {
+      r.backup = extras.backupVaults(registry, backupFolder).folder
+    } catch {}
+  }
+  return r
 }
 
 function setup(getWindow, { backupFolder = () => null } = {}) {
@@ -31,6 +39,7 @@ function setup(getWindow, { backupFolder = () => null } = {}) {
   setTimeout(() => {
     try {
       const r = extras.syncClaudeCode(registry, { actor: 'sistema (Claude Code, ao abrir o app)' })
+      if (r) backupAfterImport(r)
       if (r && r.created) {
         const w = getWindow()
         if (w && !w.isDestroyed()) w.webContents.send('vault:changed', { vault: r.vault, file: '00-Inbox/claude-code/' })
@@ -46,6 +55,18 @@ function setup(getWindow, { backupFolder = () => null } = {}) {
         if (w && !w.isDestroyed()) w.webContents.send('vault:progress', p)
       }
     return v
+  }
+
+  /** conversas importadas entram no backup na hora (não só no próximo backup automático do app) */
+  const backupAfterImport = (r) => {
+    if (!r.created && !r.updated) return null
+    if (!backupFolder()) return { done: false, reason: 'sem pasta de backup' }
+    try {
+      extras.backupVaults(registry, backupFolder())
+      return { done: true, folder: backupFolder() }
+    } catch (e) {
+      return { done: false, reason: e.message }
+    }
   }
 
   /* ---------- observa o vault aberto na tela ---------- */
@@ -158,20 +179,40 @@ function setup(getWindow, { backupFolder = () => null } = {}) {
      * Importa uma exportação de conversas (Claude, ChatGPT ou Gemini — descobre sozinho pelo conteúdo).
      * Sem "file", pergunta qual arquivo. opts.redact (padrão: sim) tampa senhas, chaves, CPFs e cartões.
      */
-    importFile: async (name, file, opts = {}) => {
+    importFile: async (name, files, opts = {}) => {
       const v = V(name)
-      if (!file) {
+      if (!files || (Array.isArray(files) && !files.length)) {
         const r = await dialog.showOpenDialog(getWindow(), {
-          title: 'Escolha o arquivo exportado (Claude, ChatGPT: .zip ou conversations.json · Gemini: MyActivity.json)',
+          title: 'Escolha o que a IA exportou (pode marcar vários): Claude — manifest-….json ou os .zip; ChatGPT — .zip; Gemini — MyActivity.json',
           defaultPath: app.getPath('downloads'),
-          filters: [{ name: 'Exportação de conversas', extensions: ['zip', 'json'] }],
-          properties: ['openFile'],
+          filters: [{ name: 'Exportação de conversas', extensions: ['zip', 'json', 'jsonl'] }],
+          properties: ['openFile', 'multiSelections'],
         })
-        if (r.canceled || !r.filePaths[0]) return null
-        file = r.filePaths[0]
+        if (r.canceled || !r.filePaths.length) return null
+        files = r.filePaths
       }
-      const ex = await importers.readExport(file)
-      return { file: path.basename(file), ...v.importConversations(ex.chats, { actor: human, kind: ex.kind, redact: opts.redact !== false }), total: ex.total }
+      files = [].concat(files)
+      const ex = await importers.readExports(files)
+      const label = files.length === 1 ? path.basename(files[0]) : `${files.length} arquivos`
+      // exportação nova do Claude sem os .zip ao lado do manifesto: a tela mostra o que baixar
+      if (!ex.groups.length) return { needDownload: true, missing: ex.missing, file: label, folder: path.dirname(files[0]), paths: files }
+      const sum = { file: label, kind: ex.groups.map((g) => g.kind).join('+'), kinds: [], total: 0, created: 0, updated: 0, unchanged: 0, processed: 0, empty: 0, redacted: 0, folder: null, first: null, missing: ex.missing }
+      for (const g of ex.groups) {
+        const r = v.importConversations(g.chats, { actor: human, kind: g.kind, redact: opts.redact !== false })
+        sum.kinds.push({ kind: g.kind, created: r.created, updated: r.updated })
+        for (const k of ['created', 'updated', 'unchanged', 'processed', 'empty', 'redacted']) sum[k] += r[k]
+        sum.total += g.total
+        sum.folder = sum.folder || r.folder
+        sum.first = sum.first || r.first
+      }
+      sum.backup = backupAfterImport(sum)
+      return sum
+    },
+    /** abre no navegador os links de download que o manifesto do Claude traz (só endereços do claude.ai) */
+    openExportLinks: (urls) => {
+      const ok = [].concat(urls || []).filter((u) => /^https:\/\/claude\.ai\/export\//.test(String(u)))
+      ok.forEach((u, i) => setTimeout(() => shell.openExternal(u), i * 700))
+      return ok.length
     },
     importClaude: (name, file, opts) => api.importFile(name, file, opts),
     /** sessões do Claude Code salvas neste computador */
@@ -181,7 +222,9 @@ function setup(getWindow, { backupFolder = () => null } = {}) {
     },
     importClaudeCode: (name, opts = {}) => {
       const ex = importers.readClaudeCode()
-      return { file: ex.root, ...V(name).importConversations(ex.chats, { actor: human, kind: 'claude-code', redact: opts.redact !== false }), total: ex.total }
+      const r = { file: ex.root, ...V(name).importConversations(ex.chats, { actor: human, kind: 'claude-code', redact: opts.redact !== false }), total: ex.total }
+      r.backup = backupAfterImport(r)
+      return r
     },
     link: (name, from, to, reason) => V(name).link(from, to, { actor: human, reason }),
     move: (name, rel, folder, slug) => V(name).move(rel, { folder, slug, actor: human, reason: 'movida no app' }).path,
@@ -242,7 +285,11 @@ function setup(getWindow, { backupFolder = () => null } = {}) {
     /* salvar as sessões do Claude Code no vault, sozinho */
     claudeCodeAuto: () => extras.claudeCodeAutoStatus(registry),
     setClaudeCodeAuto: (vault) => extras.setClaudeCodeAuto(registry, vault || null, process.execPath),
-    syncClaudeCodeNow: () => extras.syncClaudeCode(registry, { actor: human }),
+    syncClaudeCodeNow: () => {
+      const r = extras.syncClaudeCode(registry, { actor: human })
+      r.backup = backupAfterImport(r)
+      return r
+    },
     /* backup dos vaults na mesma pasta do backup do app */
     backupVaults: () => extras.backupVaults(registry, backupFolder()),
     vaultBackups: () => extras.listVaultBackups(registry, backupFolder()),

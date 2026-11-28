@@ -88,7 +88,7 @@ const root = v.root
 console.log('Importação: Claude')
 await step('lê o .zip e o .json solto; recusa arquivos errados com mensagem clara', async () => {
   const ex = await readExport(zipFile)
-  assert(ex.kind === 'claude' && ex.total === 6 && ex.chats.length === 7, `zip: ${ex.kind} ${ex.total} ${ex.chats.length}`)
+  assert(ex.kind === 'claude' && ex.total === 7 && ex.chats.length === 7, `zip: ${ex.kind} ${ex.total} ${ex.chats.length}`)
   const j = path.join(tmp, 'conversations.json')
   fs.writeFileSync(j, '\uFEFF' + JSON.stringify(convs))
   assert((await readClaudeExport(j)).length === 6, 'json com BOM')
@@ -175,8 +175,82 @@ await step('saúde do vault: sem link quebrado, órfã ou duplicata por causa da
   assert(/teste · importou conversas do Claude: 6 nova\(s\)/.test(fs.readFileSync(path.join(root, '.ai', 'changelog.md'), 'utf8')), 'changelog')
 })
 
+await step('exportação nova do Claude (manifest-….json + vários .zip): avisa o que falta baixar, com os links', async () => {
+  const dir = path.join(tmp, 'Downloads-novo')
+  fs.mkdirSync(dir, { recursive: true })
+  const cats = ['light_metadata', 'projects', 'memories', 'feedback', 'design_chats', 'frames', 'claude_code_cloud', 'conversations']
+  const manifest = { instructions: 'Download each file using the export_url.', created_at: '2026-11-28T03:28:51Z', total_files: 8, version: '1.0', data_files: cats.map((c, i) => ({ batch_index: i, export_url: `https://claude.ai/export/abc/download/${i}`, category: c, part: 0, filename: `${c}-000.zip` })) }
+  const mf = path.join(dir, 'manifest-teste.json')
+  fs.writeFileSync(mf, JSON.stringify(manifest))
+  const r = await imp.readExports(mf)
+  assert(r.groups.length === 0 && r.manifests === 1, 'grupos: ' + JSON.stringify(r.groups))
+  assert(JSON.stringify(r.missing.map((m) => m.category).sort()) === JSON.stringify(['claude_code_cloud', 'conversations', 'design_chats', 'projects']), 'faltando: ' + r.missing.map((m) => m.category))
+  assert(r.missing.every((m) => m.url && m.url.startsWith('https://claude.ai/')), 'links')
+  // link de outro site no manifesto não é aceito
+  fs.writeFileSync(mf, JSON.stringify({ ...manifest, data_files: [{ ...manifest.data_files[7], export_url: 'https://site-estranho.com/x' }] }))
+  assert((await imp.readExports(mf)).missing[0].url === null, 'aceitou link fora do claude.ai')
+  fs.writeFileSync(mf, JSON.stringify(manifest))
+})
+
+await step('exportação nova do Claude: com os .zip baixados (um arquivo por conversa, "(1)" no nome, design e Claude Code na nuvem)', async () => {
+  const dir = path.join(tmp, 'Downloads-novo')
+  const mf = path.join(dir, 'manifest-teste.json')
+  // conversas: um .json por conversa (formato possível da exportação nova) — e o navegador salvou com " (1)"
+  await zipOf(Object.fromEntries(convs.map((c) => [`conversations/${c.uuid}.json`, c])), path.join(dir, 'conversations-000 (1).zip'))
+  await zipOf({ 'projects.json': projects }, path.join(dir, 'projects-000.zip'))
+  await zipOf({ 'design_chats.json': [{ uuid: 'des-1', name: 'Logo do app', created_at: '2026-06-01T10:00:00Z', updated_at: '2026-06-01T10:00:00Z', chat_messages: [msg('human', '2026-06-01T10:00:00Z', 'Desenhe um logo')] }] }, path.join(dir, 'design_chats-000.zip'))
+  const cc = [JSON.stringify({ type: 'custom-title', customTitle: 'Tarefa na nuvem', sessionId: 'cloud-1' }), JSON.stringify({ type: 'user', sessionId: 'cloud-1', cwd: '/repo/api', timestamp: '2026-06-02T10:00:00Z', message: { role: 'user', content: 'Corrija o teste' } }), JSON.stringify({ type: 'assistant', sessionId: 'cloud-1', timestamp: '2026-06-02T10:01:00Z', message: { role: 'assistant', content: [{ type: 'text', text: 'Corrigido.' }] } })].join('\n')
+  await zipOf({ 'sessions/cloud-1.jsonl': cc }, path.join(dir, 'claude_code_cloud-000.zip'))
+  await zipOf({ 'memories.json': [{ uuid: 'm', name: 'x', chat_messages: [] }] }, path.join(dir, 'memories-000.zip'))
+  const r = await imp.readExports(mf)
+  assert(!r.missing.length, 'ainda faltando: ' + r.missing.map((m) => m.filename))
+  const claudeG = r.groups.find((g) => g.kind === 'claude')
+  const codeG = r.groups.find((g) => g.kind === 'claude-code')
+  assert(claudeG && claudeG.chats.length === 8, 'conversas + projeto + design: ' + (claudeG && claudeG.chats.length))
+  assert(claudeG.chats.some((c) => c.folder === '00-Inbox/claude/design' && c.title === 'Logo do app'), 'conversa de design')
+  assert(codeG && codeG.chats[0].title === '[api] Tarefa na nuvem', 'Claude Code na nuvem: ' + JSON.stringify(codeG && codeG.chats[0].title))
+  // escolher os .zip direto (vários de uma vez) dá o mesmo resultado; o mesmo arquivo duas vezes não duplica
+  const r2 = await imp.readExports([path.join(dir, 'conversations-000 (1).zip'), path.join(dir, 'conversations-000 (1).zip'), path.join(dir, 'projects-000.zip')])
+  assert(r2.groups[0].chats.length === 7, 'seleção múltipla: ' + r2.groups[0].chats.length)
+  // importar num vault novo: tudo entra, e a mesma exportação de novo não duplica
+  const w = newVault('vault-manifesto')
+  let made = 0
+  for (const g of r.groups) made += w.importConversations(g.chats, { kind: g.kind }).created
+  assert(made === 8, 'importadas: ' + made)
+  assert(fs.readdirSync(path.join(w.root, '00-Inbox', 'claude', 'design')).length === 1 && fs.readdirSync(path.join(w.root, '00-Inbox', 'claude-code')).length === 1, 'pastas')
+  let again = 0
+  for (const g of (await imp.readExports(mf)).groups) again += w.importConversations(g.chats, { kind: g.kind }).created
+  assert(again === 0, 'duplicou: ' + again)
+})
+
+await step('exportação real do Claude: conversas de design no formato novo (messages/role/contentBlocks) e imagens/documentos', async () => {
+  const d = {
+    uuid: 'dz-1',
+    title: '',
+    project: { uuid: 'p', name: 'Site novo' },
+    created_at: '2026-07-01T10:00:00Z',
+    updated_at: '2026-07-01T11:00:00Z',
+    messages: [
+      { uuid: 'a', role: 'user', created_at: '2026-07-01T10:00:00Z', content: { id: 'a', role: 'user', content: 'Crie a página inicial', attachments: [{ id: 'f', name: 'marca', type: 'folder' }], authorName: 'Eu', timestamp: '2026-07-01T10:00:00Z' } },
+      { uuid: 'b', role: 'assistant', created_at: '2026-07-01T10:01:00Z', content: { id: 'b', role: 'assistant', content: 'Página criada com hero e rodapé.', contentBlocks: [{ type: 'tool_call', toolCall: { name: 'write_file' } }, { type: 'tool_call', toolCall: { name: 'write_file' } }], timestamp: '2026-07-01T10:01:00Z' } },
+    ],
+  }
+  const dir = path.join(tmp, 'design-real')
+  fs.mkdirSync(dir, { recursive: true })
+  const zf = await zipOf({ 'design_chats/dz-1.json': d, 'design_chats/vazia.json': { ...d, uuid: 'dz-2', messages: [] } }, path.join(dir, 'design_chats-000.zip'))
+  const r = await imp.readExports(zf)
+  const chats = r.groups[0].chats
+  assert(chats.length === 2 && chats[0].folder === '00-Inbox/claude/design' && chats[0].title === 'Design — Site novo', JSON.stringify(chats[0] && chats[0].title))
+  const n = imp.chatToNote(chats[0], { kind: 'claude' })
+  assert(n.body.includes('Crie a página inicial') && n.body.includes('Página criada') && n.body.includes('_(usou: write_file ×2)_') && n.body.includes('📎 Anexos: marca'), n.body)
+  assert(imp.chatToNote(chats[1], { kind: 'claude' }) === null, 'design vazio deveria ser pulado')
+  const c = imp.fromClaude({ uuid: 'i', name: 'Img', chat_messages: [{ sender: 'human', text: '', content: [{ type: 'image', file_uuid: 'x' }, { type: 'document', title: 'contrato.pdf' }, { type: 'thinking', thinking: 'PENSANDO' }, { type: 'tool_result', content: 'RESULTADO' }] }] })
+  const body = imp.chatToNote(c, { kind: 'claude' }).body
+  assert(body.includes('_(imagem)_') && body.includes('_(documento: contrato.pdf)_') && !body.includes('PENSANDO') && !body.includes('RESULTADO'), body)
+})
+
 await step('compatibilidade: conversationToNote aguenta dados estranhos', async () => {
-  for (const c of [null, 1, 'x', {}, { chat_messages: null }, { chat_messages: [{}] }, { chat_messages: [{ sender: 'human', content: [null, { type: 'image' }] }] }]) assert(conversationToNote(c) === null, 'deveria ser vazia: ' + JSON.stringify(c))
+  for (const c of [null, 1, 'x', {}, { chat_messages: null }, { chat_messages: [{}] }, { chat_messages: [{ sender: 'human', content: [null, { type: 'thinking', thinking: 'x' }] }] }]) assert(conversationToNote(c) === null, 'deveria ser vazia: ' + JSON.stringify(c))
   const n = conversationToNote({ chat_messages: [{ sender: 'human', text: 'oi', created_at: 'data ruim' }] })
   assert(n && n.title === 'oi' && n.count === 1, JSON.stringify(n))
 })
@@ -307,7 +381,18 @@ await step('tampa chaves, tokens, senhas, CPF e cartão válidos', async () => {
   assert(Object.values(hits).reduce((a, b) => a + b, 0) >= 11, JSON.stringify(hits))
 })
 await step('não tampa o que não é segredo (datas, ids, CPF inválido, números comuns, palavra "senha" sem valor)', async () => {
-  const ok = 'Em 2026-03-02 o pedido 1767261600123 custou R$ 1.234,56. CPF 111.111.111-11 e 123.456.789-00 são inválidos. Telefone (11) 91234-5678. Esqueci a senha. A token-ização funciona. uuid 550e8400-e29b-41d4-a716-446655440000'
+  const ok = [
+    'Em 2026-03-02 o pedido 1767261600123 custou R$ 1.234,56. CPF 111.111.111-11 e 123.456.789-00 são inválidos. Telefone (11) 91234-5678. Esqueci a senha. A token-ização funciona. uuid 550e8400-e29b-41d4-a716-446655440000',
+    // código e exemplos (vistos numa exportação real): não são segredos
+    'interface Login { password: string; token: string | null }',
+    'const apiKey = process.env.OPENAI_API_KEY',
+    'password = os.environ["DB_PASS"]',
+    'TOKEN = GITHUB_TOKEN',
+    'senha: sua_senha_aqui',
+    'token: ${{ secrets.GH_TOKEN }}',
+    'password: <sua senha>',
+    'api_key: xxxxxxxx',
+  ].join('\n')
   const { text, hits } = redactSecrets(ok)
   assert(text === ok, 'mudou texto inocente: ' + JSON.stringify(hits) + '\n' + text)
 })

@@ -33,56 +33,142 @@ const KINDS = {
 /* ============================================================
    Arquivo exportado (.zip ou .json): descobre de qual IA é
    ============================================================ */
-async function readExport(file) {
-  const buf = fs.readFileSync(file)
-  const files = {} // nome (minúsculo, sem pastas) → texto
-  if (buf[0] === 0x50 && buf[1] === 0x4b) {
+/**
+ * Lê um ou mais arquivos exportados e separa o que achou por origem.
+ * Aceita: .zip ou .json do Claude (formato antigo: um .zip com conversations.json; formato novo: um
+ * manifest-….json que aponta para vários .zip — conversations-000.zip, projects-000.zip… — baixados ao lado dele),
+ * .zip/.json do ChatGPT, MyActivity.json do Gemini e transcrições .jsonl do Claude Code.
+ * Devolve { groups: [{ kind, total, chats }], missing: [{ filename, category, url }], files }.
+ */
+async function readExports(input) {
+  const list = [].concat(input).filter(Boolean)
+  const entries = [] // { name, text, from }
+  const missing = []
+  const seenZip = new Set()
+  let manifests = 0
+  let geminiHtml = false
+  let emptyZip = null
+  const loadZip = async (buf, label) => {
     const JSZip = require('jszip')
     const zip = await JSZip.loadAsync(buf)
+    let n = 0
     for (const f of Object.values(zip.files)) {
       if (f.dir) continue
-      const base = path.posix.basename(f.name).toLowerCase()
-      if (['conversations.json', 'projects.json', 'myactivity.json', 'minhaatividade.json'].includes(base) || (base.endsWith('.html') && /gemini/i.test(f.name))) files[base.endsWith('.html') ? 'gemini.html' : base] = await f.async('string')
+      const low = f.name.toLowerCase()
+      if (low.endsWith('.html') && /gemini/i.test(f.name)) {
+        geminiHtml = true
+        continue
+      }
+      if (!/\.(json|jsonl)$/.test(low) || /(^|\/)(users|memories|feedback|light_metadata)[^/]*\.json$/.test(low)) continue
+      entries.push({ name: f.name, text: await f.async('string'), from: label })
+      n++
     }
-    if (!Object.keys(files).length) throw new Error('Este .zip não tem conversas que eu reconheça (conversations.json do Claude/ChatGPT ou MyActivity.json do Gemini).')
-  } else files[path.basename(file).toLowerCase()] = buf.toString('utf8')
-
-  const parse = (name) => {
+    if (!n) emptyZip = label
+  }
+  const take = async (file) => {
+    const buf = fs.readFileSync(file)
+    if (buf[0] === 0x50 && buf[1] === 0x4b) {
+      if (seenZip.has(path.resolve(file))) return
+      seenZip.add(path.resolve(file))
+      return loadZip(buf, path.basename(file))
+    }
+    const text = buf.toString('utf8').replace(/^﻿/, '')
+    let data = null
     try {
-      return JSON.parse(String(files[name]).replace(/^﻿/, ''))
-    } catch {
-      throw new Error('Não consegui ler o arquivo: ele não é um .zip nem um JSON válido de exportação.')
+      data = JSON.parse(text)
+    } catch {}
+    // manifesto da exportação nova do Claude: os .zip de verdade são baixados à parte, para a mesma pasta
+    if (data && !Array.isArray(data) && Array.isArray(data.data_files)) {
+      manifests++
+      const dir = path.dirname(file)
+      const here = fs.readdirSync(dir)
+      for (const df of data.data_files) {
+        const name = String(df.filename || '')
+        if (!/^[\w.-]+\.zip$/i.test(name)) continue
+        if (/^(light_metadata|memories|feedback|frames)-/i.test(name)) continue // não são conversas
+        // o navegador pode ter salvo como "conversations-000 (1).zip"
+        const stem = name.replace(/\.zip$/i, '')
+        const found = here.find((f) => f === name) || here.find((f) => f.startsWith(stem) && /\.zip$/i.test(f))
+        if (found) await take(path.join(dir, found))
+        else missing.push({ filename: name, category: df.category || stem.replace(/-\d+$/, ''), url: /^https:\/\/claude\.ai\//.test(df.export_url || '') ? df.export_url : null })
+      }
+      return
     }
+    if (/\.html?$/i.test(file)) {
+      geminiHtml = true
+      return
+    }
+    entries.push({ name: path.basename(file), text, from: path.basename(file) })
   }
-  const htmlOnly = files['gemini.html'] || (Object.keys(files).length === 1 && /\.html?$/.test(Object.keys(files)[0]))
-  if (htmlOnly && !files['myactivity.json'] && !files['minhaatividade.json'])
-    throw new Error('A exportação do Gemini veio em HTML. No Google Takeout, em "Minha atividade", clique em "Vários formatos" e escolha JSON; depois importe o MyActivity.json.')
+  for (const f of list) await take(f)
 
-  const key = Object.keys(files).find((k) => k.endsWith('.json') && k !== 'projects.json') || Object.keys(files)[0]
-  let data = parse(key)
-  if (!Array.isArray(data) && Array.isArray(data?.conversations)) data = data.conversations
-  if (!Array.isArray(data)) throw new Error('Este arquivo não parece ser uma exportação de conversas.')
-
-  if (data.some((c) => c && Array.isArray(c.chat_messages))) {
-    const chats = data.map(fromClaude).filter(Boolean)
-    if (files['projects.json']) {
+  const claude = [], design = [], designNew = [], projects = [], gpt = [], gem = [], code = []
+  let badJson = 0
+  const classify = (item, hint) => {
+    if (!item || typeof item !== 'object') return
+    if (Array.isArray(item.chat_messages)) return (/design/i.test(hint) ? design : claude).push(item)
+    // design_chats da exportação nova: { uuid, title, project, messages: [{ role, content: { content, attachments, contentBlocks } }] }
+    if (Array.isArray(item.messages) && item.uuid && ('title' in item || item.project)) return designNew.push(item)
+    if (item.mapping && typeof item.mapping === 'object') return gpt.push(item)
+    if ((item.header || item.products) && (item.title || item.safeHtmlItem)) return gem.push(item)
+    if ((item.uuid || item.id) && item.name !== undefined && (Array.isArray(item.docs) || item.prompt_template !== undefined)) return projects.push(item)
+  }
+  for (const e of entries) {
+    const hint = e.from + '/' + e.name
+    if (/\.jsonl$/i.test(e.name)) {
+      const lines = e.text.split('\n').filter((l) => l.trim())
+      let first = null
       try {
-        for (const p of [].concat(JSON.parse(files['projects.json']))) {
-          const c = fromClaudeProject(p)
-          if (c) chats.push(c)
-        }
+        first = JSON.parse(lines[0])
       } catch {}
+      if (first && (first.sessionId || first.type === 'user' || first.type === 'summary' || first.type === 'custom-title')) {
+        code.push(readClaudeCodeSessionText(e.text, path.posix.basename(e.name, '.jsonl')))
+        continue
+      }
+      for (const l of lines) {
+        try {
+          classify(JSON.parse(l), hint)
+        } catch {}
+      }
+      continue
     }
-    return { kind: 'claude', total: data.length, chats }
+    let data
+    try {
+      data = JSON.parse(e.text.replace(/^﻿/, ''))
+    } catch {
+      badJson++
+      continue
+    }
+    if (!Array.isArray(data) && data && Array.isArray(data.conversations)) data = data.conversations
+    for (const item of [].concat(data)) classify(item, hint)
   }
-  if (data.some((c) => c && c.mapping && typeof c.mapping === 'object')) return { kind: 'chatgpt', total: data.length, chats: data.map(fromChatGPT).filter(Boolean) }
-  if (data.some((e) => e && (e.header || e.products) && (e.title || e.safeHtmlItem))) {
-    const g = data.filter((e) => /gemini|bard/i.test([e.header, ...(e.products || [])].join(' ')))
-    return { kind: 'gemini', total: g.length, chats: fromGemini(g) }
+
+  const groups = []
+  if (claude.length || design.length || designNew.length || projects.length) {
+    const chats = [...claude.map(fromClaude), ...design.map((c) => ({ ...fromClaude(c), folder: '00-Inbox/claude/design' })), ...designNew.map(fromClaudeDesign), ...projects.map(fromClaudeProject)].filter(Boolean)
+    groups.push({ kind: 'claude', total: claude.length + design.length + designNew.length + projects.length, chats })
   }
-  if (data.length && data.some((c) => c && (c.uuid || c.id) && c.name !== undefined && c.docs)) return { kind: 'claude', total: data.length, chats: data.map(fromClaudeProject).filter(Boolean) }
-  if (!data.length) return { kind: 'claude', total: 0, chats: [] }
-  throw new Error('Este arquivo não parece ser a lista de conversas do Claude, do ChatGPT ou do Gemini.')
+  if (gpt.length) groups.push({ kind: 'chatgpt', total: gpt.length, chats: gpt.map(fromChatGPT).filter(Boolean) })
+  const gemOnly = gem.filter((e) => /gemini|bard/i.test([e.header, ...(e.products || [])].join(' ')))
+  if (gemOnly.length) groups.push({ kind: 'gemini', total: gemOnly.length, chats: fromGemini(gemOnly) })
+  if (code.length) groups.push({ kind: 'claude-code', total: code.length, chats: code })
+
+  if (!groups.length) {
+    if (missing.length) return { groups, missing, manifests }
+    if (geminiHtml) throw new Error('A exportação do Gemini veio em HTML. No Google Takeout, em "Minha atividade", clique em "Vários formatos" e escolha JSON; depois importe o MyActivity.json.')
+    if (emptyZip && !entries.length) throw new Error(`O arquivo ${emptyZip} não tem conversas que eu reconheça (conversations.json do Claude/ChatGPT, MyActivity.json do Gemini ou sessões .jsonl).`)
+    if (badJson && badJson === entries.length) throw new Error('Não consegui ler o arquivo: ele não é um .zip nem um JSON válido de exportação.')
+    // arquivos válidos, mas sem conversas (ex.: users.json); uma lista vazia de conversas é aceita
+    if (entries.length && entries.every((e) => /^\s*\[\s*\]\s*$/.test(e.text))) return { groups: [{ kind: 'claude', total: 0, chats: [] }], missing, manifests }
+    throw new Error('Este arquivo não parece ser uma exportação de conversas do Claude, do ChatGPT ou do Gemini.')
+  }
+  return { groups, missing, manifests }
+}
+/** Um arquivo, uma origem (usado nos testes e por compatibilidade). */
+async function readExport(file) {
+  const r = await readExports(file)
+  if (!r.groups.length) throw new Error('Faltam os arquivos ' + r.missing.map((m) => m.filename).join(', ') + ' ao lado do manifesto.')
+  return r.groups[0]
 }
 
 /* ---------- Claude ---------- */
@@ -90,7 +176,19 @@ function claudeText(m) {
   let t = ''
   if (Array.isArray(m.content) && m.content.length)
     t = m.content
-      .map((c) => (!c ? '' : c.type === 'text' ? c.text || '' : c.type === 'tool_use' ? `> _(usou a ferramenta ${c.name || '?'})_` : ''))
+      .map((c) =>
+        !c
+          ? ''
+          : c.type === 'text'
+            ? c.text || ''
+            : c.type === 'tool_use'
+              ? `> _(usou a ferramenta ${c.name || '?'})_`
+              : c.type === 'image'
+                ? '_(imagem)_'
+                : c.type === 'document'
+                  ? `_(documento${c.title || c.name ? ': ' + (c.title || c.name) : ''})_`
+                  : '',
+      )
       .filter((s) => s.trim())
       .join('\n\n')
   if (!t.trim()) t = m.text || ''
@@ -116,6 +214,36 @@ function fromClaudeProject(p) {
     messages.push({ who: `Documento: ${d.filename || 'sem nome'}`, at: dateOf(d.created_at), text, files: [] })
   }
   return { uuid: 'project:' + (p.uuid || p.id), title: `Projeto: ${p.name || 'sem nome'}`, summary: p.description, created: dateOf(p.created_at), updated: dateOf(p.updated_at), url: p.uuid ? `https://claude.ai/project/${p.uuid}` : null, folder: '00-Inbox/claude/projetos', messages }
+}
+
+function fromClaudeDesign(d) {
+  if (!d || !Array.isArray(d.messages)) return null
+  const messages = d.messages.map((m) => {
+    const c = m && m.content && typeof m.content === 'object' ? m.content : { content: m && m.content }
+    let text = typeof c.content === 'string' ? c.content : ''
+    const tools = (c.contentBlocks || []).filter((b) => b && b.type === 'tool_call').map((b) => (b.toolCall && b.toolCall.name) || '?')
+    if (tools.length) {
+      const count = tools.reduce((acc, n) => ((acc[n] = (acc[n] || 0) + 1), acc), {})
+      text += `${text ? '\n\n' : ''}> _(usou: ${Object.entries(count).map(([n, k]) => (k > 1 ? `${n} ×${k}` : n)).join(', ')})_`
+    }
+    return {
+      who: (m && m.role) === 'user' ? 'Você' : 'Claude',
+      at: dateOf((m && m.created_at) || c.timestamp),
+      text: text.trim(),
+      files: (c.attachments || []).map((a) => a && a.name).filter(Boolean),
+    }
+  })
+  const project = d.project && d.project.name
+  return {
+    uuid: 'design:' + d.uuid,
+    title: d.title || (project ? `Design — ${project}` : ''),
+    summary: project ? `Conversa de design do projeto "${project}".` : '',
+    created: dateOf(d.created_at),
+    updated: dateOf(d.updated_at),
+    url: null,
+    folder: '00-Inbox/claude/design',
+    messages,
+  }
 }
 
 /* ---------- ChatGPT ---------- */
@@ -234,8 +362,11 @@ function cleanUserText(s) {
 }
 /** Lê uma sessão do Claude Code (.jsonl) e devolve no formato comum. */
 function readClaudeCodeSession(file) {
-  const lines = fs.readFileSync(file, 'utf8').split('\n')
-  let title = '', sessionId = path.basename(file, '.jsonl'), cwd = '', first = null, last = null
+  return readClaudeCodeSessionText(fs.readFileSync(file, 'utf8'), path.basename(file, '.jsonl'))
+}
+function readClaudeCodeSessionText(text, fallbackId) {
+  const lines = String(text).split('\n')
+  let title = '', sessionId = fallbackId, cwd = '', first = null, last = null
   const messages = []
   let tools = [] // ferramentas usadas desde a última mensagem de texto do Claude
   const flushTools = () => {
@@ -332,12 +463,15 @@ const luhn = (d) => {
   }
   return s % 10 === 0
 }
+const NOT_A_SECRET_WORDS = /^(?:string|number|boolean|bool|null|none|nil|undefined|str|int|any|object|true|false|required|optional|process\.env\b.*|os\.environ\b.*|os\.getenv\b.*|env\.\S*|getenv\b.*|config\.\S*|settings\.\S*|self\.\S*|this\.\S*|req\.\S*|request\.\S*|\$\{.*|\$[A-Za-z_]\w*|\{\{.*|<.*|\[.*|\(.*|(?:sua|seu|your)[_-](?:senha|password|token|chave|key|api|secret)\S*|x{3,}|\*{3,}\S*|\.{3,}|example\S*|exemplo\S*|changeme|placeholder\S*|senha|password|secret|token)$/i
+const NOT_A_SECRET = { test: (v) => NOT_A_SECRET_WORDS.test(v) || /^[A-Z][A-Z0-9]*_[A-Z0-9_]+$/.test(v) || /^[A-Z]{4,}$/.test(v) }
 const SECRET_RULES = [
   ['chave privada', /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g],
   ['chave de API', /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{20,}|rk_live_[A-Za-z0-9]{20,})\b/g],
   ['token', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g],
   ['token', /\b(Bearer)\s+[A-Za-z0-9._~+/-]{20,}=*/g, (m, b) => `${b} [removido: token]`],
-  ['senha', /\b((?:senha|password|passwd|pwd|secret|segredo|api[_-]?key|token|client[_-]?secret)\b["']?\s*[:=]\s*)(["']?)([^\s"'`,;]{4,})\2/gi, (m, k, q) => `${k}${q}[removido: senha]${q}`],
+  // "senha: valor" — mas não código ("token: string", "password = process.env.X", "API_KEY = TOKEN_NAME") nem exemplos ("sua_senha")
+  ['senha', /\b((?:senha|password|passwd|pwd|secret|segredo|api[_-]?key|token|client[_-]?secret)\b["']?\s*[:=]\s*)(["']?)([^\s"'`,;]{4,})\2/gi, (m, k, q, v) => (NOT_A_SECRET.test(v) ? m : `${k}${q}[removido: senha]${q}`)],
   ['CPF', /\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/g, (m) => (cpfOk(m.replace(/\D/g, '')) ? '[removido: CPF]' : m)],
   // cartões: prefixos das bandeiras + dígito verificador (Luhn), para não pegar números quaisquer
   ['cartão', /\b(?:4\d{3}|5[1-5]\d{2}|2[2-7]\d{2}|3[47]\d{2}|6(?:011|5\d{2}))(?:[ -]?\d{4}){2}[ -]?\d{1,4}(?:[ -]?\d{3})?\b/g, (m) => {
@@ -416,4 +550,4 @@ function chatToNote(chat, { kind = 'claude', redact = false } = {}) {
 const readClaudeExport = async (file) => (await readExport(file)).chats
 const conversationToNote = (c) => chatToNote(c && c.chat_messages ? fromClaude(c) : c, { kind: 'claude' })
 
-module.exports = { KINDS, readExport, readClaudeCode, readClaudeCodeSession, listClaudeCodeSessions, claudeCodeRoot, chatToNote, redactSecrets, fromClaude, fromChatGPT, fromGemini, readClaudeExport, conversationToNote, day }
+module.exports = { KINDS, readExports, readExport, readClaudeCodeSessionText, fromClaudeDesign, readClaudeCode, readClaudeCodeSession, listClaudeCodeSessions, claudeCodeRoot, chatToNote, redactSecrets, fromClaude, fromChatGPT, fromGemini, readClaudeExport, conversationToNote, day }

@@ -9,7 +9,7 @@ const vaultIpc = require('./vault/ipc.cjs')
 // Gatilho do Claude Code (fim de sessão): só importa as sessões novas para o vault e sai, sem abrir janela.
 if (process.argv.includes('--sync-claude-code')) {
   try {
-    process.stdout.write(JSON.stringify(vaultIpc.runClaudeCodeSync()) + '\n')
+    process.stdout.write(JSON.stringify(vaultIpc.runClaudeCodeSync(backup.folder())) + '\n')
   } catch (e) {
     process.stderr.write(String((e && e.message) || e) + '\n')
   }
